@@ -5,6 +5,24 @@
 
 ---
 
+### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
+
+- **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app
+  stayed. Three causes: all seven apps were one `mas upgrade`, which first downloads
+  Final Cut Pro (gigabytes, one line of output); a panel run silent for 15 minutes is
+  killed as stalled; and the bar re-checked only when the whole queue drained (that day's
+  run also died to an app relaunch mid-download). Mitch: the count should be close to
+  live, each upgrade reflected in the bar soon after it lands.
+- **Decision.** A root source (mas) always queues one job per pending app; the one
+  approval sheet still covers them all. A root run may stay silent for 3 hours before
+  it is stalled (`sudo -n` cannot wait at a prompt, the hang the 15 minutes guards).
+  After every job the job's package leaves the cached report at once when it exited 0,
+  and its source is re-checked on its own thread; the full re-check still runs when the
+  queue drains. Inside one `brew upgrade`, each line Homebrew prints when a package is in (the
+  `…/Cellar/<name>/<version>: N files` summary, `<name> was successfully upgraded!`) drops that package as it lands.
+- **Rejected.** Polling faster while a run is in flight: it counts what the package
+  manager reports, not what landed, and runs every check for one change.
+
 ### 2026-11-28 · The Wi-Fi cell becomes a network cell
 
 - **Context.** "Online" meant the Wi-Fi link was up, so a Mac on Ethernet showed a red
