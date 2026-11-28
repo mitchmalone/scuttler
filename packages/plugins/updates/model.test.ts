@@ -1,13 +1,13 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  ADMIN_RULE_MESSAGE,
   type BrokenFormula,
   DECLINED_SHOWN_SECS,
   GROUP_CAP,
   type UpdateSource,
   type UpdatesReport,
   type UpgradeRun,
+  adminRuleMessage,
   approvalLine,
   batchFailures,
   batchHeadline,
@@ -317,13 +317,18 @@ describe('updates model', () => {
       ).toBeNull()
     })
 
-    it('a root source without its rule asks for the rule instead of upgrading', () => {
+    it('a root source without its rule asks for the rule, then the upgrade', () => {
       const unruled: UpdateSource = { ...masSource, admin: 'needsRule' }
       const [band, xcode] = ledgerRows(report({ sources: [unruled] }))
       expect(needsRule(unruled)).toBe(true)
       expect(needsRule(masSource)).toBe(false)
-      expect(rowUpgradeMessage(band!)).toEqual(ADMIN_RULE_MESSAGE)
-      expect(rowUpgradeMessage(xcode!)).toEqual(ADMIN_RULE_MESSAGE)
+      expect(rowUpgradeMessage(band!)).toEqual(
+        adminRuleMessage({ upgrade: 'mas' }),
+      )
+      expect(rowUpgradeMessage(xcode!)).toEqual({
+        sudoers: 'on',
+        then: { upgrade: 'mas', item: 'Xcode' },
+      })
       // c still copies the upgrade command: nothing tells anyone to open a terminal.
       expect(rowCommand(band!)).toBe('mas upgrade')
       expect(rowCommand(xcode!)).toBe('mas upgrade 497799835')

@@ -230,8 +230,13 @@ export const DISMISS_HOURS = 24
 export const needsRule = (source: UpdateSource): boolean =>
   source.admin === 'needsRule'
 
-/** What `↵` on such a row sends: the rule, written behind the dialog. */
-export const ADMIN_RULE_MESSAGE: UpdatesMessage = { sudoers: 'on' }
+/** What `↵` on such a row sends: the rule, written behind the dialog, then
+ * the upgrade the press was for, so one press ends in the upgrade rather
+ * than a row whose button merely changed. */
+export const adminRuleMessage = (then: UpgradeMessage): UpdatesMessage => ({
+  sudoers: 'on',
+  then,
+})
 
 /** The band's words for a root source without its rule. */
 export const NEEDS_ADMIN_LINE =
@@ -268,11 +273,14 @@ export function approvalLine(
 }
 
 /** The `host.send` messages the panel speaks (`plugins.rs::native_send`). */
+/** An upgrade: a source, one package of it, or `all`. */
+export type UpgradeMessage = { upgrade: string; item?: string }
+
 export type UpdatesMessage =
-  | { upgrade: string; item?: string }
+  | UpgradeMessage
   | { dismiss: SourceId; item: string; hours: number }
   | { restore: SourceId; item: string }
-  | { sudoers: 'on' | 'off' }
+  | { sudoers: 'on' | 'off'; then?: UpgradeMessage }
   | { repairLinks: LinkClass }
   | { migrate: string }
 
@@ -672,11 +680,13 @@ export function rowUpgradeMessage(row: PanelRow): UpdatesMessage | null {
     case 'migrate':
       return { migrate: row.migration.from }
     case 'item':
-      if (needsRule(row.source)) return ADMIN_RULE_MESSAGE
+      if (needsRule(row.source))
+        return adminRuleMessage({ upgrade: row.source.id, item: row.item.name })
       return { upgrade: row.source.id, item: row.item.name }
     case 'band':
     case 'error':
-      if (needsRule(row.source)) return ADMIN_RULE_MESSAGE
+      if (needsRule(row.source))
+        return adminRuleMessage({ upgrade: row.source.id })
       return { upgrade: row.source.id }
     case 'dismissed':
       return { restore: row.source.id, item: row.item.name }

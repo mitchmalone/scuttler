@@ -1115,7 +1115,8 @@ fn record_error(id: &str, generation: u64, err: &str) {
 /// whose panel refreshes on `{"refresh":true}`, queues an upgrade on
 /// `{"upgrade":"<sourceId>|all"}` (one package with `"item":"<name>"`),
 /// writes or removes the sudoers rule behind the admin dialog on
-/// `{"sudoers":"on"|"off"}`,
+/// `{"sudoers":"on"|"off"}` (and with `"then":{"upgrade":…}` runs that
+/// upgrade once the rule is in),
 /// puts a package aside on `{"dismiss":"<sourceId>","item":…,"hours":24}`
 /// and brings it back on `{"restore":"<sourceId>","item":…}` instead of
 /// talking to a service's stdin. `None` = this native id has no handler for `message`.
@@ -1154,7 +1155,14 @@ fn native_send(
         {
             // infallible: guarded by the match above
             let on = message.get("sudoers").unwrap().as_str().unwrap() == "on";
-            Some(crate::updates::admin_rule(on))
+            // `then`: the upgrade an "allow" click was for, run once the
+            // rule is in (`{"upgrade": id, "item"?: name}`).
+            let then = message.get("then").and_then(|t| {
+                let source = t.get("upgrade")?.as_str()?.to_string();
+                let item = t.get("item").and_then(|i| i.as_str()).map(String::from);
+                Some((source, item))
+            });
+            Some(crate::updates::admin_rule(on, then))
         }
         "updates"
             if message

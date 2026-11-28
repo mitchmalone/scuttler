@@ -16,7 +16,6 @@ import type { KeyboardEvent, ReactNode } from 'react'
 import { useEffect, useState } from 'react'
 
 import {
-  ADMIN_RULE_MESSAGE,
   BLOCKED_LINE,
   BROKEN_ACTION,
   NEEDS_ADMIN_LINE,
@@ -26,6 +25,7 @@ import {
   type UpdateSource,
   type UpdatesReport,
   type UpgradeStatus,
+  adminRuleMessage,
   approvalLine,
   batchFailures,
   batchHeadline,
@@ -292,7 +292,8 @@ export default function UpdatesPanel({
 
   const upgradeGroup = (source: UpdateSource | undefined) => {
     if (!source) return
-    host.send(needsRule(source) ? ADMIN_RULE_MESSAGE : { upgrade: source.id })
+    const upgrade = { upgrade: source.id }
+    host.send(needsRule(source) ? adminRuleMessage(upgrade) : upgrade)
   }
 
   const onKeyDown = (e: KeyboardEvent) => {
