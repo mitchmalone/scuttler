@@ -128,6 +128,9 @@ Every field is optional; `{}` is a valid blank cell.
 - `icon` — lucide name for this tick (falls back to the manifest icon).
 - `label` — short text beside the glyph: a count or a percentage; details belong in the card.
 - `tone` — `ok` (plain fg) · `warn` · `error` (theme danger) · `muted` · `accent`.
+- `busy` — `true` while the thing the widget watches is working: the glyph moves (the
+  clapperboard's arm claps, any other glyph breathes). Not while the cell needs setup
+  or the tick failed; still under reduced motion.
 - `click` — `{"type":"open","value":…}` (URL/file/app via `open`), `{"type":"copy","value":…}`,
   `{"type":"settings","value":"widgets"}` (scuttler's Settings at a page),
   `{"type":"refresh","value":"<widget id>"}` (tick that widget now),

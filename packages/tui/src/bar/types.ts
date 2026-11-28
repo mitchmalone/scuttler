@@ -199,6 +199,8 @@ export interface WidgetView {
   icon?: string | null
   label?: string | null
   tone?: WidgetTone | string | null
+  /** The thing the widget watches is working: the glyph moves. */
+  busy?: boolean
   click?: WidgetAction | null
   card?: WidgetCard | null
   /** Present = a dim cell and this message + fix instead of data. */

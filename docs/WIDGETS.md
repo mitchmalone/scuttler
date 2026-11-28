@@ -105,7 +105,7 @@ Called every `interval` seconds (and on demand, below). Print the cell + card an
 ```
 
 Every field is optional; `{}` is a valid blank cell. The fields — `icon`, `label`,
-`tone`, `click`, `card`, `setup`, `hidden` — are the `WidgetView` defined in
+`tone`, `busy`, `click`, `card`, `setup`, `hidden` — are the `WidgetView` defined in
 [PLUGINS.md](PLUGINS.md) ("`WidgetView` — the generic cell and card").
 
 ## Settings and sign-in

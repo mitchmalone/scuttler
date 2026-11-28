@@ -5,6 +5,23 @@
 
 ---
 
+### 2026-11-29 · A widget can say it is busy; the media cell claps while downloading
+
+- **Context.** The quiet media cell (0.9.1) dropped the count and the accent, and with
+  them any sign that a download was running. Mitch wanted the accent back for that one
+  state, and the clapperboard's clapper opening and closing.
+- **Decision.** `WidgetView` gains `busy` (bool, absent = false): the thing the widget
+  watches is working. The bar moves the glyph: the clapperboard is a `packages/tui`
+  copy of lucide's paths with the arm in its own group, clapping on its hinge for
+  ~0.5 s of every 2.4 s; any other glyph breathes like a working agent. A cell that
+  needs setup or whose tick failed does not move; reduced motion stops it. The arr
+  widget sets `busy` and the `accent` tone while an *arr download runs and nothing is
+  in error (a warning keeps amber, and still claps). The bar is not the hot path; the
+  arm is a transform with `will-change`, as the agent spinner is. No new command.
+- **Rejected.** A frame-swapped icon (two glyphs alternating): it jumps rather than
+  claps. Animating lucide's own SVG by child index: breaks silently when lucide
+  reorders the paths.
+
 ### 2026-11-28 · The Wi-Fi cell becomes a network cell
 
 - **Context.** "Online" meant the Wi-Fi link was up, so a Mac on Ethernet showed a red
