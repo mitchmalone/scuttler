@@ -6,9 +6,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use crate::error::{CmdError, CmdResult};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-// `TerminalApp` names Terminal.app; renaming it to dodge the lint would be more
-// confusing than the lint itself (it only fires now that a 3rd variant joined).
-#[allow(clippy::enum_variant_names)]
+#[allow(clippy::enum_variant_names)] // `TerminalApp` names Terminal.app; a rename to dodge the lint would confuse more
 pub enum Terminal {
     #[serde(rename = "Ghostty")]
     Ghostty,

@@ -70,6 +70,11 @@ pub fn clear(conn: &Connection) -> CmdResult<()> {
 pub fn set_string(text: &str) {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
+    // SAFETY: `generalPasteboard` returns a retained (`Retained<_>`), non-null shared
+    // instance; `setString_forType` borrows an NSString we own and the immutable
+    // framework constant `NSPasteboardTypeString`, both alive for the whole block.
+    // objc2_app_kit does not mark NSPasteboard main-thread-only (no
+    // `MainThreadMarker` needed), so calling it off the main thread is allowed.
     unsafe {
         let pasteboard = NSPasteboard::generalPasteboard();
         pasteboard.clearContents();
@@ -82,6 +87,9 @@ pub fn set_string(text: &str) {
 fn read_if_recordable() -> Option<String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
+    // SAFETY: same pasteboard contract as `set_string`. `dataForType` and
+    // `stringForType` return `Retained<_>` owned by us, and the string is copied into
+    // a Rust `String` inside the pool, so nothing borrowed outlives it.
     objc2::rc::autoreleasepool(|_| unsafe {
         let pasteboard = NSPasteboard::generalPasteboard();
         for marker in [
