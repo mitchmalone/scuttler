@@ -1449,7 +1449,7 @@ input[type='range'] {
   justify-content: space-between;
 }
 
-/* Widgets → configure (WidgetConfigure.tsx, DECISIONS 2026-11-27). */
+/* Widgets / Plugins → configure (ConfigureScreen.tsx, DECISIONS 2026-11-27, 2026-11-30). */
 
 .crumb {
   display: flex;

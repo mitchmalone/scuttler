@@ -140,7 +140,8 @@ secrets in the Keychain per service. Every tick gets `SCUTTLER_SERVICES`, a JSON
 the complete ones (`[{ "id", "type", "label", "settings": { KEY: value } }]`); a service
 missing a required value is left out, so the widget never sees it. Render one card
 section per service. `jobs.ts` and `arr.ts` are the worked examples (DECISIONS
-2026-11-27).
+2026-11-27). Plugins declare `services` the same way and share the configure screen
+([PLUGINS.md](PLUGINS.md#services), DECISIONS 2026-11-30).
 
 ## Refresh, failure, and the rules of the road
 

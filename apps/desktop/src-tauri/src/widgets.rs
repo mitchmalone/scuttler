@@ -437,11 +437,19 @@ pub fn parse_manifest(json: &str) -> Result<WidgetManifest, String> {
         m.zone = default_zone();
     }
     validate_settings(&mut m.settings)?;
-    if m.services.len() > MAX_SERVICE_TYPES {
+    validate_service_types(&mut m.services)?;
+    Ok(m)
+}
+
+/// A manifest's `services` (widgets and plugins alike): a bounded count,
+/// file-safe unique type words, a name for each (the type when none is
+/// given), and each type's settings held to the manifest settings' rules.
+pub(crate) fn validate_service_types(services: &mut [WidgetServiceType]) -> Result<(), String> {
+    if services.len() > MAX_SERVICE_TYPES {
         return Err(format!("too many service types (max {MAX_SERVICE_TYPES})"));
     }
     let mut kinds = std::collections::HashSet::new();
-    for svc in &mut m.services {
+    for svc in services {
         if !valid_id(&svc.kind) {
             return Err(format!("bad service type {:?}", svc.kind));
         }
@@ -453,7 +461,7 @@ pub fn parse_manifest(json: &str) -> Result<WidgetManifest, String> {
         }
         validate_settings(&mut svc.settings)?;
     }
-    Ok(m)
+    Ok(())
 }
 
 /// One list of declared settings: a bounded count, env-name keys, no
@@ -579,8 +587,10 @@ pub fn resolve_services(
     out
 }
 
-/// `SCUTTLER_SERVICES` for one tick: the complete services as a JSON array.
-fn services_env(app: &AppHandle, id: &str, types: &[WidgetServiceType]) -> String {
+/// `SCUTTLER_SERVICES` for one tick (or a plugin service's start): the
+/// complete services as a JSON array. Instances are keyed by the widget or
+/// plugin id in `config.widgetServices`.
+pub(crate) fn services_env(app: &AppHandle, id: &str, types: &[WidgetServiceType]) -> String {
     let instances = app
         .try_state::<crate::AppState>()
         .and_then(|s| {
@@ -599,23 +609,25 @@ fn services_env(app: &AppHandle, id: &str, types: &[WidgetServiceType]) -> Strin
 /// Whether `id` has a configured service `service` whose type declares `key`
 /// as a secret — the only service secrets the secret-set command writes.
 pub fn service_declares_secret(id: &str, service: &WidgetService, key: &str) -> bool {
-    WIDGETS
+    service_type(id, &service.kind)
+        .is_some_and(|t| t.settings.iter().any(|s| s.secret && s.key == key))
+}
+
+/// The declared service type `kind` of widget or plugin `id`: a widget's
+/// manifest first, then a plugin's (the two share ids in config).
+fn service_type(id: &str, kind: &str) -> Option<WidgetServiceType> {
+    let widget = WIDGETS
         .lock()
         .unwrap()
         .iter()
         .find(|e| e.state.id == id)
-        .and_then(|e| e.manifest.services.iter().find(|t| t.kind == service.kind))
-        .is_some_and(|t| t.settings.iter().any(|s| s.secret && s.key == key))
+        .and_then(|e| e.manifest.services.iter().find(|t| t.kind == kind).cloned());
+    widget.or_else(|| crate::plugins::service_type(id, kind))
 }
 
 /// The service's secret keys that currently have a Keychain value.
 pub fn service_secret_keys_present(id: &str, service: &WidgetService) -> Vec<String> {
-    let keys: Vec<String> = WIDGETS
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|e| e.state.id == id)
-        .and_then(|e| e.manifest.services.iter().find(|t| t.kind == service.kind))
+    let keys: Vec<String> = service_type(id, &service.kind)
         .map(|t| {
             t.settings
                 .iter()

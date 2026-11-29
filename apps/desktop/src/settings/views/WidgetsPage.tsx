@@ -7,7 +7,8 @@ import { widgetModuleId } from '../../lib/config'
 import { pageDef } from '../pages'
 import type { PageProps } from '../types'
 import { Block, Note, Page, Section } from '../ui'
-import { WidgetConfigure } from './WidgetConfigure'
+import { configureSummary } from '../widget-services'
+import { ConfigureScreen } from './ConfigureScreen'
 import { PAGE_ICONS } from './icons'
 import { useWidgets, widgetStatus } from './widget-kit'
 
@@ -21,24 +22,12 @@ const REPLACED_BY: Record<string, string> = {
   vercel: 'jobs',
 }
 
-/** What a widget's configure screen holds, in one line for the inventory. */
-function widgetSummary(w: BarWidget, config: PageProps['config']): string {
-  const services = config.widgetServices?.[w.id] ?? []
-  if (w.services?.length) {
-    if (!services.length) return 'no services yet'
-    const names = services.map((s) => s.label || s.type).join(', ')
-    return `${services.length} ${services.length === 1 ? 'service' : 'services'}: ${names}`
-  }
-  const n = w.settings?.length ?? 0
-  return n ? `${n} ${n === 1 ? 'setting' : 'settings'}` : 'nothing to configure'
-}
-
 /**
  * Settings → Widgets: what's installed and how it's doing, plus add (a picked
  * file — read in the webview, no dialog plugin — or a URL, one user-initiated
  * fetch) and remove. Layout lives on the Bar page; this is the inventory.
  * Each widget's settings and services live on its own configure screen
- * (WidgetConfigure, DECISIONS 2026-11-27).
+ * (ConfigureScreen, DECISIONS 2026-11-27).
  */
 export function WidgetsPage({ config, set }: PageProps) {
   const def = pageDef('widgets')
@@ -80,7 +69,8 @@ export function WidgetsPage({ config, set }: PageProps) {
   const open = widgets.find((w) => w.id === configuring)
   if (open) {
     return (
-      <WidgetConfigure
+      <ConfigureScreen
+        kind="widget"
         widget={open}
         config={config}
         set={set}
@@ -158,7 +148,9 @@ export function WidgetsPage({ config, set }: PageProps) {
                 settings moved there. Remove the old file.
               </div>
             ) : (
-              <div className="entry-desc">{widgetSummary(w, config)}</div>
+              <div className="entry-desc">
+                {configureSummary(w, config.widgetServices?.[w.id] ?? [])}
+              </div>
             )}
           </div>
         ))}

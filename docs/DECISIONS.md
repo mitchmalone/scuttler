@@ -5,6 +5,34 @@
 
 ---
 
+### 2026-11-30 · Plugins get the configure screen, and may declare services
+
+- **Context.** In 0.9 widgets moved their settings to a configure screen per widget
+  (2026-11-27). Plugins still rendered permissions, prerequisites and settings inline
+  on the Plugins page through the same kit, and had no way to take several of a kind.
+- **Decision.** The widget configure screen becomes `ConfigureScreen`, shared: a
+  `kind` (`widget` | `plugin`) sets the crumb, back button and copy; a plugin is passed
+  in the widget row's shape (`pluginAsWidget`, a build failure counting as the error)
+  with its own status line, its manifest description, and its permissions as an extra
+  section above Services. The Plugins page becomes an inventory like Widgets: toggle,
+  status, **configure**, restart, remove, and one line saying what it is, what it asks
+  macOS for (so an ask is still named before enabling) and what is configured
+  (`configureSummary`, shared with Widgets). No new keyboard handling: the screen
+  behaves exactly as the widget one does.
+- **Services.** A plugin manifest may declare `services` with the widget shape and
+  rules (`validate_service_types`, now shared by both loaders: ≤ 8 types, file-safe
+  unique type words, each type's settings held to the settings rules). Instances live
+  in the same `config.widgetServices` map under the plugin id, secrets in the Keychain
+  under `widget/<plugin>/<service>/<KEY>`. The service gets `SCUTTLER_SERVICES`, the
+  complete instances only (invariant 12); tick mode re-reads every tick, stream mode
+  at start, so a change needs a restart there (as plain settings already do).
+- **IPC.** No new command (still 84): `widget_secret_set`/`widget_secret_keys` with a
+  `service` already check the configured instance; the type lookup now falls back from
+  widgets to plugins.
+- **Alternatives.** A separate `pluginServices` config key: a second copy of the same
+  shape for no gain, since widget and plugin ids already share `config.widgets`.
+  Copying the configure screen into the Plugins page: two screens to keep alike.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app
