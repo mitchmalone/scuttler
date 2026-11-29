@@ -446,6 +446,7 @@ describe('arr view', () => {
       label: null,
       click: { type: 'open', value: RADARR },
     })
+    expect(v.busy).toBe(false)
     expect(v.hidden).toBeUndefined()
     expect(v.card).toMatchObject({
       subtitle: 'all good',
@@ -513,8 +514,9 @@ describe('arr view', () => {
       ],
       NOW,
     )
-    // A quiet cell: no count, no accent; the subtitle says both.
-    expect(v).toMatchObject({ tone: 'ok', label: null })
+    // No count; a running download is the accent and the clap. The
+    // subtitle says how many.
+    expect(v).toMatchObject({ tone: 'accent', label: null, busy: true })
     expect(v.card?.subtitle).toMatch(/^1 downloading( · 1 new today)?$/)
     expect(v.card?.rows).toEqual([])
     expect(v.card?.sections?.map((s) => s.title)).toEqual([
@@ -577,7 +579,7 @@ describe('arr view', () => {
     expect(v.card?.subtitle).toBe('1 new today')
   })
 
-  it('goes accent with a count while downloads are active', () => {
+  it('goes accent and claps, without a count, while downloads run', () => {
     const v = toView(
       [
         up('radarr', RADARR, {
@@ -588,8 +590,9 @@ describe('arr view', () => {
     )
     expect(v).toMatchObject({
       icon: 'clapperboard',
-      tone: 'ok',
+      tone: 'accent',
       label: null,
+      busy: true,
     })
     expect(v.card?.subtitle).toBe('2 downloading')
     expect(brief(v)).toEqual([
@@ -716,6 +719,7 @@ describe('arr view', () => {
     )
     const v = toView([up('radarr', RADARR, { issues })], NOW)
     expect(v).toMatchObject({ tone: 'error', label: null })
+    expect(v.busy).toBeFalsy()
     expect(v.card?.rows?.[0]).toMatchObject({
       dot: 'error',
       text: '8 GB free on /movies',

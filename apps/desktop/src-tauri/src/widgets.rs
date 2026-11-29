@@ -273,6 +273,10 @@ pub struct WidgetView {
     /// Cell tone: ok | warn | error | muted | accent; none = plain foreground.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<String>,
+    /// The thing the widget watches is working (downloads running): the bar
+    /// sets the glyph moving. Off when absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub click: Option<ScriptAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

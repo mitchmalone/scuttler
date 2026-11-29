@@ -87,6 +87,31 @@ describe('BarWidgetCell', () => {
     expect(plain).toContain('bar-cell bar-tone-error')
     expect(plain).not.toContain('data-hover')
   })
+
+  it('claps a busy clapperboard, breathes any other busy glyph', () => {
+    const media = {
+      ...uptime,
+      view: { icon: 'clapperboard', tone: 'accent', busy: true },
+    }
+    const clap = renderToStaticMarkup(
+      <BarWidgetCell widget={media} now={now} />,
+    )
+    expect(clap).toContain('bar-tone-accent')
+    expect(clap).toContain('class="bar-clap"')
+    const other = { ...uptime, view: { icon: 'cloud', busy: true } }
+    expect(
+      renderToStaticMarkup(<BarWidgetCell widget={other} now={now} />),
+    ).toContain('bar-agent-breathe')
+    const idle = { ...media, view: { ...media.view, busy: false } }
+    expect(
+      renderToStaticMarkup(<BarWidgetCell widget={idle} now={now} />),
+    ).not.toContain('bar-clap')
+    // A failing tick keeps its last view but stops moving.
+    const failing = { ...media, error: 'exit 1' }
+    expect(
+      renderToStaticMarkup(<BarWidgetCell widget={failing} now={now} />),
+    ).not.toContain('bar-clap')
+  })
 })
 
 describe('BarWidgetCard', () => {
