@@ -452,6 +452,20 @@ fn is_root(source: &str) -> bool {
     SOURCES.iter().any(|def| def.id == source && def.root)
 }
 
+/// Re-read every root source's access into the cached report: the rule or
+/// the copy it names just changed, and the rows should say so before the
+/// next check.
+fn recheck_admin() {
+    if let Some(report) = REPORT.lock().unwrap().as_mut() {
+        for source in &mut report.sources {
+            if let Some(def) = SOURCES.iter().find(|d| d.id == source.id && d.root) {
+                source.admin =
+                    Some(root_path(def).map_or(AdminAccess::NeedsRule, |p| admin_access(&p)));
+            }
+        }
+    }
+}
+
 /// The cached row's `admin`; None for a source that is not root or not in
 /// the last report.
 fn admin_access_of(source: &str) -> Option<AdminAccess> {
@@ -1553,7 +1567,11 @@ pub fn locate_mas() -> Option<PathBuf> {
 /// worker thread, the rule written or removed, the report refreshed. A
 /// refusal shows in the approval block like a declined sheet, with its own
 /// words; while the dialog is up the block says what it is waiting for.
-pub fn admin_rule(on: bool) -> Result<(), String> {
+/// `then` is the upgrade the click was for (an "allow" on an upgrade row):
+/// once the rule is in, it is queued as if pressed again, so the click ends
+/// in the approval sheet and the upgrade, not a row that merely changed
+/// its button.
+pub fn admin_rule(on: bool, then: Option<(String, Option<String>)>) -> Result<(), String> {
     let base = crate::setup::remembered_base().ok_or("setup cli not bundled")?;
     let sources: Vec<String> = SOURCES
         .iter()
@@ -1582,6 +1600,18 @@ pub fn admin_rule(on: bool) -> Result<(), String> {
                     &format!("admin rule {}", if on { "installed" } else { "removed" }),
                 );
                 *approval = None;
+                drop(approval);
+                // The refresh `sudoers::set` kicked runs on its own thread;
+                // `upgrade` reads the cached row's access, so settle it now.
+                recheck_admin();
+                if let Some((source, item)) = then.filter(|_| on) {
+                    if let Err(why) = upgrade(&source, item.as_deref()) {
+                        crate::logbook::breadcrumb(
+                            "updates",
+                            &format!("upgrade after admin rule: {why}"),
+                        );
+                    }
+                }
             }
             Ok(out) => {
                 let why =
