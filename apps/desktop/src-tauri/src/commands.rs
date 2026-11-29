@@ -467,22 +467,34 @@ pub fn run_bang(app: AppHandle, state: State<'_, AppState>, command: String) -> 
 pub fn launch_by_name(app: &AppHandle, name: &str) -> CmdResult<()> {
     use tauri::Manager;
     let state = app.state::<AppState>();
-    let needle = name.to_lowercase();
     let item = {
         let index = state.index.read().unwrap();
-        index
-            .iter()
-            .find(|i| i.name.to_lowercase() == needle)
-            .or_else(|| {
-                index
-                    .iter()
-                    .find(|i| i.name.to_lowercase().starts_with(&needle))
-            })
+        find_by_name(&index, name)
             .cloned()
             .ok_or_else(|| CmdError::NotFound(name.to_string()))?
     };
     Command::new("open").arg(&item.path).spawn()?;
     Ok(())
+}
+
+/// `launch_by_name`'s lookup: an exact case-insensitive name wins over the
+/// first prefix match, so "Code" never opens "Codex" when "Code" exists.
+fn find_by_name<'a>(index: &'a [IndexItem], name: &str) -> Option<&'a IndexItem> {
+    let needle = name.to_lowercase();
+    index
+        .iter()
+        .find(|i| i.name.to_lowercase() == needle)
+        .or_else(|| {
+            index
+                .iter()
+                .find(|i| i.name.to_lowercase().starts_with(&needle))
+        })
+}
+
+/// The only URLs `open_url` and quicklinks hand to `open`: web pages, never
+/// `file://`, an app path or another scheme's handler.
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
 }
 
 #[tauri::command]
@@ -587,7 +599,7 @@ pub fn add_quicklink(
     if name.trim().is_empty() {
         return Err(CmdError::Internal("quicklink needs a name".into()));
     }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    if !is_http_url(&url) {
         return Err(CmdError::Internal(format!("refusing non-http url: {url}")));
     }
     panel::hide(&app);
@@ -632,32 +644,42 @@ pub fn write_config(config: Config) -> CmdResult<()> {
 /// arbitrary path across IPC.
 #[tauri::command]
 pub fn open_path(target: String) -> CmdResult<()> {
-    let path = match target.as_str() {
-        "config" => crate::config::config_path(),
+    let mut open = std::process::Command::new("open");
+    match open_target(&target)? {
+        OpenTarget::TextFile(path) => open.arg("-t").arg(path),
+        OpenTarget::Dir(dir) => {
+            std::fs::create_dir_all(&dir)?;
+            open.arg(dir)
+        }
+        OpenTarget::File(path) => open.arg(path),
+        OpenTarget::Link(link) => open.arg(link),
+    };
+    open.spawn()?;
+    Ok(())
+}
+
+/// What an `open_path` target names. A closed table: the IPC argument picks a
+/// row, it never becomes a path itself.
+#[derive(Debug, PartialEq, Eq)]
+enum OpenTarget {
+    /// Opened with its default app.
+    File(std::path::PathBuf),
+    /// Opened in the default text editor (`open -t`).
+    TextFile(std::path::PathBuf),
+    /// Created when missing, then shown in Finder.
+    Dir(std::path::PathBuf),
+    /// A System Settings deep link.
+    Link(String),
+}
+
+fn open_target(target: &str) -> CmdResult<OpenTarget> {
+    Ok(match target {
+        "config" => OpenTarget::File(crate::config::config_path()),
         // The unmanaged aerospace.toml (Settings → Desktop "edit"): in a text editor.
-        "aerospace-toml" => {
-            let path = crate::desktop::aerospace_toml_path();
-            std::process::Command::new("open")
-                .arg("-t")
-                .arg(path)
-                .spawn()?;
-            return Ok(());
-        }
-        "scripts" => {
-            let dir = crate::scripts::scripts_dir();
-            std::fs::create_dir_all(&dir)?;
-            dir
-        }
-        "widgets" => {
-            let dir = crate::widgets::widgets_dir();
-            std::fs::create_dir_all(&dir)?;
-            dir
-        }
-        "plugins" => {
-            let dir = crate::plugins::plugins_dir();
-            std::fs::create_dir_all(&dir)?;
-            dir
-        }
+        "aerospace-toml" => OpenTarget::TextFile(crate::desktop::aerospace_toml_path()),
+        "scripts" => OpenTarget::Dir(crate::scripts::scripts_dir()),
+        "widgets" => OpenTarget::Dir(crate::widgets::widgets_dir()),
+        "plugins" => OpenTarget::Dir(crate::plugins::plugins_dir()),
         // The same curated pane table the launcher indexes — one source of truth
         // for deep links, even for a one-off caller like the bar.
         "battery-settings" | "wifi-settings" => {
@@ -669,18 +691,16 @@ pub fn open_path(target: String) -> CmdResult<()> {
             crate::settings_panes::SETTINGS_PANES
                 .iter()
                 .find(|(name, _)| *name == pane)
-                .map(|(_, id)| std::path::PathBuf::from(crate::settings_panes::deep_link(id)))
+                .map(|(_, id)| OpenTarget::Link(crate::settings_panes::deep_link(id)))
                 .ok_or_else(|| CmdError::Internal(format!("no {pane} settings pane")))?
         }
         // Focus mode wallpaper asks the user to grant this (invariant 1, DECISIONS
         // 2026-11-23); the pane is where they do it.
-        "full-disk-access" => std::path::PathBuf::from(
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+        "full-disk-access" => OpenTarget::Link(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles".into(),
         ),
         other => return Err(CmdError::Internal(format!("unknown open target: {other}"))),
-    };
-    std::process::Command::new("open").arg(path).spawn()?;
-    Ok(())
+    })
 }
 
 /// Open (or focus) the settings window.
@@ -837,7 +857,7 @@ pub fn delete_clip(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
 /// URLs — this is not a general `open` proxy.
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    if !is_http_url(&url) {
         return Err(CmdError::Internal(format!("refusing non-http url: {url}")));
     }
     panel::hide(&app);
@@ -942,4 +962,96 @@ pub fn plugin_restart(app: AppHandle, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn plugin_permission_fix(id: String, name: String) -> CmdResult<String> {
     crate::plugins::permission_fix(&id, &name).map_err(CmdError::Internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn item(name: &str) -> IndexItem {
+        IndexItem {
+            id: format!("/Applications/{name}.app"),
+            name: name.into(),
+            kind: ItemKind::App,
+            path: format!("/Applications/{name}.app"),
+            hint: String::new(),
+            icon: None,
+            aliases: Vec::new(),
+            keywords: Vec::new(),
+            browser: None,
+        }
+    }
+
+    #[test]
+    fn find_by_name_prefers_exact_over_prefix() {
+        let index = vec![item("Codex"), item("Code"), item("Calendar")];
+        assert_eq!(
+            find_by_name(&index, "code").map(|i| i.name.as_str()),
+            Some("Code")
+        );
+        assert_eq!(
+            find_by_name(&index, "CODE").map(|i| i.name.as_str()),
+            Some("Code")
+        );
+        // No exact match: the first prefix hit, in index order.
+        assert_eq!(
+            find_by_name(&index, "cal").map(|i| i.name.as_str()),
+            Some("Calendar")
+        );
+        assert_eq!(
+            find_by_name(&index, "cod").map(|i| i.name.as_str()),
+            Some("Codex")
+        );
+        assert!(find_by_name(&index, "zed").is_none());
+    }
+
+    #[test]
+    fn only_web_urls_reach_open() {
+        assert!(is_http_url("https://scuttler.app"));
+        assert!(is_http_url("http://localhost:3000"));
+        for bad in [
+            "file:///etc/passwd",
+            "/Applications/Terminal.app",
+            "javascript:alert(1)",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "ftp://x",
+            "-a Terminal",
+            " https://leading-space",
+            "",
+        ] {
+            assert!(!is_http_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn open_target_is_a_closed_table() {
+        assert!(matches!(open_target("config"), Ok(OpenTarget::File(_))));
+        assert!(matches!(
+            open_target("aerospace-toml"),
+            Ok(OpenTarget::TextFile(_))
+        ));
+        for dir in ["scripts", "widgets", "plugins"] {
+            assert!(matches!(open_target(dir), Ok(OpenTarget::Dir(_))), "{dir}");
+        }
+        for link in ["battery-settings", "wifi-settings", "full-disk-access"] {
+            match open_target(link) {
+                Ok(OpenTarget::Link(l)) => {
+                    assert!(l.starts_with("x-apple.systempreferences:"), "{l}")
+                }
+                other => panic!("{link}: {other:?}"),
+            }
+        }
+        // Anything else is refused, paths and URLs included: the argument is a
+        // key, never a destination.
+        for bad in [
+            "",
+            "/Applications/Terminal.app",
+            "../config",
+            "~/.ssh",
+            "https://example.com",
+            "Config",
+        ] {
+            assert!(open_target(bad).is_err(), "{bad}");
+        }
+    }
 }

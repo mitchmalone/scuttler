@@ -68,6 +68,53 @@ fn find_cli(name: &str) -> CmdResult<String> {
     }
 }
 
+/// The caged argv for one prompt. codex: `exec [resume --last] --json
+/// --sandbox read-only --skip-git-repo-check <prompt>` (verified against
+/// codex-cli 0.147; codex has no per-tool disallow flag, so the sandbox is the
+/// cage). claude: `-p <prompt> [--continue] --output-format stream-json …
+/// --disallowedTools <tool>…`. `--disallowedTools` is VARIADIC: anything after
+/// it becomes a tool name, including the prompt, so the prompt comes first and
+/// the flag stays last with each tool its own argument.
+fn cli_args(provider: &str, prompt: &str, continue_conversation: bool) -> Vec<String> {
+    let mut args: Vec<&str> = Vec::new();
+    if provider == "codex" {
+        args.push("exec");
+        if continue_conversation {
+            args.extend(["resume", "--last"]);
+        }
+        args.extend(["--json", "--sandbox", "read-only", "--skip-git-repo-check"]);
+        args.push(prompt);
+    } else {
+        args.extend(["-p", prompt]);
+        if continue_conversation {
+            args.push("--continue");
+        }
+        args.extend([
+            "--output-format",
+            "stream-json",
+            "--include-partial-messages",
+            "--verbose",
+            "--disallowedTools",
+        ]);
+        args.extend(DISALLOWED_TOOLS);
+    }
+    args.into_iter().map(str::to_owned).collect()
+}
+
+/// Every claude tool that reads, writes, runs or fetches: `?` is Q&A, not an agent.
+const DISALLOWED_TOOLS: [&str; 10] = [
+    "Bash",
+    "Read",
+    "Write",
+    "Edit",
+    "Glob",
+    "Grep",
+    "NotebookEdit",
+    "WebFetch",
+    "WebSearch",
+    "Task",
+];
+
 /// Fire a prompt at the selected agent CLI; stream stdout lines as
 /// `ask-chunk`, then `ask-done`. `continue_conversation` keeps context
 /// (`--continue` for claude, `exec resume --last` for codex).
@@ -104,44 +151,7 @@ pub fn ask(
     std::thread::spawn(move || {
         let mut cmd = Command::new(&bin);
         cmd.current_dir(&cage);
-        if provider == "codex" {
-            // Verified against codex-cli 0.147: `exec --json` emits
-            // thread/turn/item events; `resume --last` keeps context. Cage is
-            // read-only sandbox — codex has no per-tool disallow flag.
-            cmd.arg("exec");
-            if continue_conversation {
-                cmd.args(["resume", "--last"]);
-            }
-            cmd.args(["--json", "--sandbox", "read-only", "--skip-git-repo-check"]);
-            cmd.arg(&prompt);
-        } else {
-            // NB: --disallowedTools is VARIADIC — anything after it becomes a
-            // "tool name", including the prompt. The prompt must come first.
-            cmd.args(["-p", &prompt]);
-            if continue_conversation {
-                cmd.arg("--continue");
-            }
-            cmd.args([
-                "--output-format",
-                "stream-json",
-                "--include-partial-messages",
-                "--verbose",
-                "--disallowedTools",
-            ]);
-            // Variadic flag stays LAST and each tool is its own argument.
-            cmd.args([
-                "Bash",
-                "Read",
-                "Write",
-                "Edit",
-                "Glob",
-                "Grep",
-                "NotebookEdit",
-                "WebFetch",
-                "WebSearch",
-                "Task",
-            ]);
-        }
+        cmd.args(cli_args(&provider, &prompt, continue_conversation));
         cmd.stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -182,4 +192,44 @@ pub fn ask(
         }
     });
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn claude_prompt_precedes_the_variadic_disallow_list() {
+        let args = cli_args("claude", "why is the sky blue", true);
+        let prompt = args.iter().position(|a| a == "why is the sky blue");
+        let flag = args.iter().position(|a| a == "--disallowedTools");
+        assert_eq!(prompt, Some(1));
+        assert!(args.contains(&"--continue".to_string()));
+        // The variadic flag is last but for its tools, so nothing else is swallowed.
+        let flag = flag.expect("disallow flag present");
+        assert_eq!(args[flag + 1..], DISALLOWED_TOOLS.map(String::from));
+        for tool in ["Bash", "Write", "Edit", "WebFetch"] {
+            assert!(DISALLOWED_TOOLS.contains(&tool), "{tool}");
+        }
+        assert!(!cli_args("claude", "x", false).contains(&"--continue".to_string()));
+    }
+
+    #[test]
+    fn codex_runs_read_only_with_the_prompt_last() {
+        let args = cli_args("codex", "hello", false);
+        assert_eq!(
+            args,
+            [
+                "exec",
+                "--json",
+                "--sandbox",
+                "read-only",
+                "--skip-git-repo-check",
+                "hello"
+            ]
+        );
+        let resumed = cli_args("codex", "again", true);
+        assert_eq!(resumed[..3], ["exec", "resume", "--last"]);
+        assert_eq!(resumed.last().map(String::as_str), Some("again"));
+    }
 }
