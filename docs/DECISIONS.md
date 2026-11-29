@@ -5,6 +5,31 @@
 
 ---
 
+### 2026-11-30 · A poisoned Mutex panics; `lock().unwrap()` is the one sanctioned unwrap
+
+- **Context.** About 170 of the Rust `unwrap`s outside tests are `Mutex::lock()`
+  (`updates.rs`, `plugins.rs`, `agents.rs`, `power.rs`, `widgets.rs`, …), against the
+  "no `unwrap()` outside tests" rule, with no recorded reason (readiness review
+  2026-11-08, section 4). A lock is poisoned only when a thread panicked while holding
+  it, so the data behind it may be half-updated.
+- **Decision.** Record the policy rather than add a `lock_or_recover` helper. A poisoned
+  lock panics the thread that finds it: a panic is a bug, and a runner, registry or
+  report that a panicking writer left half-updated is worse to keep serving than to stop
+  on. On the main thread (sync Tauri commands, AppKit callbacks) that ends the app; on a
+  worker it ends that worker, and the next caller of the same lock panics in turn, so
+  the failure stays loud rather than drifting. Nothing behind these locks is the only
+  copy of anything the user made: config is on disk, and caches, reports and registries
+  are rebuilt at launch. `lock().unwrap()` (and `RwLock` `read`/`write`) is therefore the
+  one sanctioned `unwrap` outside tests besides the proven-infallible case. Recovery with
+  `unwrap_or_else(|e| e.into_inner())` is for a lock whose data has no invariant to
+  break, with a comment saying so; today that is `appearance.rs` (a channel `Sender`)
+  and `screenshots.rs` (a `()` gate).
+- **Rejected.** A `lock_or_recover` helper at every site: it would keep serving whatever
+  state the panic left, silently, and touch some 170 lines across files under active
+  work for no change in what a user sees on a healthy run. Turning on
+  `clippy::unwrap_used`: it would need an `#[allow]` per lock site or a wrapper, the
+  same churn.
+
 ### 2026-11-30 · A Wi-Fi password joins through CoreWLAN, never on networksetup's argv
 
 - **Context.** The wifi panel joined a new network with
