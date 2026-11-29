@@ -17,17 +17,31 @@ sc_manifest_path() { print -r -- "$SCUTTLER_STATE/manifest"; }
 sc_manifest_add() {
   emulate -L zsh
   local mode="$1" target="$2" source="$3" layer="$4" file
+  local -a lines
   file="$(sc_manifest_path)"
   sc_state_init
-  {
-    if [[ -f "$file" ]]; then
-      local line
-      while IFS= read -r line; do
-        [[ "${${(s:	:)line}[2]}" == "$target" ]] || print -r -- "$line"
-      done < "$file"
-    fi
-    print -r -- "${mode}	${target}	${source}	${layer}"
-  } | sc_write_atomic "$file"
+  _sc_manifest_lines_except "$target" || return 1
+  print -rl -- "${(@)lines}" "${mode}	${target}	${source}	${layer}" | sc_write_atomic "$file"
+}
+
+# _sc_manifest_lines_except <path> sets the caller's `lines` to every manifest
+# line not for <path>. An unreadable manifest is an error (status 1), never an
+# empty one: rewriting from a failed read would truncate it, and with it every
+# adopted original remove would put back.
+_sc_manifest_lines_except() {
+  local file content line
+  file="$(sc_manifest_path)"
+  lines=()
+  [[ -e "$file" ]] || return 0
+  if ! content="$(cat -- "$file" 2>/dev/null)"; then
+    sc_err "$(sc_tilde "$file"): unreadable, not rewriting it"
+    return 1
+  fi
+  for line in "${(@f)content}"; do
+    [[ -n "$line" ]] || continue
+    [[ "${${(s:	:)line}[2]}" == "$1" ]] || lines+=("$line")
+  done
+  return 0
 }
 
 # sc_manifest_get <path> → the line, or status 1.
@@ -55,14 +69,16 @@ sc_manifest_mode() {
 # sc_manifest_remove <path>
 sc_manifest_remove() {
   emulate -L zsh
-  local file line
+  local file
+  local -a lines
   file="$(sc_manifest_path)"
-  [[ -f "$file" ]] || return 0
-  {
-    while IFS= read -r line; do
-      [[ "${${(s:	:)line}[2]}" == "$1" ]] || print -r -- "$line"
-    done < "$file"
-  } | sc_write_atomic "$file"
+  [[ -e "$file" ]] || return 0
+  _sc_manifest_lines_except "$1" || return 1
+  if (( ${#lines} )); then
+    print -rl -- "${(@)lines}" | sc_write_atomic "$file"
+  else
+    sc_write_atomic "$file" < /dev/null
+  fi
 }
 
 # sc_manifest_list → every line (may be empty).
