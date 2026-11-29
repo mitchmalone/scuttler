@@ -36,6 +36,20 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// saying so, rather than holding the queue (the twenty-minute sudo of
 /// 2026-11-06, JOURNAL).
 const UPGRADE_STALL: Duration = Duration::from_secs(15 * 60);
+/// A root (App Store) upgrade prints one "Downloading" line and nothing more
+/// until the app is in: Final Cut Pro is gigabytes. `sudo -n` cannot sit at
+/// a prompt, which is what the shorter stall guards against, so it gets
+/// hours, not minutes.
+const ROOT_UPGRADE_STALL: Duration = Duration::from_secs(3 * 60 * 60);
+
+/// How long `source`'s upgrade may stay silent before it counts as stalled.
+fn stall_for(source: &str) -> Duration {
+    if is_root(source) {
+        ROOT_UPGRADE_STALL
+    } else {
+        UPGRADE_STALL
+    }
+}
 /// Cancel sends TERM to the child's process group, then KILL to whatever is
 /// still there after this: sudo inside PAM ignores TERM.
 const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -657,10 +671,18 @@ fn jobs_for(source: &str, item: Option<&str>) -> Result<Vec<UpgradeJob>, String>
         return Ok(jobs);
     }
     if item.is_none() {
-        if let Some(src) = dismissal_aware(source) {
-            // Some of this manager's packages are dismissed, and its bare
-            // command would upgrade them too — so one job per pending
-            // package instead (none when every outdated package is dismissed).
+        // Some of this manager's packages are dismissed, and its bare command
+        // would upgrade them too — so one job per pending package instead
+        // (none when every outdated package is dismissed). A root source
+        // (App Store) is always one job per app: each app that lands drops
+        // the count at once, one slow download does not hold the rest's
+        // result, and the one approval sheet still covers them all.
+        let per_item = if is_root(source) {
+            effective().and_then(|r| r.sources.into_iter().find(|s| s.id == source))
+        } else {
+            dismissal_aware(source)
+        };
+        if let Some(src) = per_item {
             return Ok(src
                 .items
                 .iter()
@@ -741,14 +763,16 @@ fn pump(runner: &mut Runner) {
     runner.last_output = now_secs();
     let pid = child.id();
     std::thread::spawn(move || watchdog(pid, started_at));
-    let out_h = tail_lines(child.stdout.take());
-    let err_h = tail_lines(child.stderr.take());
+    let out_h = tail_lines(child.stdout.take(), job.source.clone());
+    let err_h = tail_lines(child.stderr.take(), job.source.clone());
     std::thread::spawn(move || {
         let status = child.wait();
         let _ = out_h.join();
         let _ = err_h.join();
         let mut runner = RUNNER.lock().unwrap();
-        runner.finish(status.ok().and_then(|s| s.code()));
+        let code = status.ok().and_then(|s| s.code());
+        runner.finish(code);
+        let landed = (code == Some(0)).then(|| job.item.clone()).flatten();
         // One dangling link fails every brew job the same way: stop at the
         // first, so the panel reports one cause instead of one per package.
         let broken_links = runner
@@ -768,8 +792,13 @@ fn pump(runner: &mut Runner) {
         if broken_links {
             set_broken(brew_broken());
         }
+        if let Some(name) = landed {
+            drop_item(&job.source, &name);
+        }
         if drained {
             kick(true);
+        } else {
+            recheck_source(&job.source);
         }
     });
 }
@@ -894,15 +923,18 @@ fn watchdog(pid: u32, started_at: u64) {
     loop {
         std::thread::sleep(Duration::from_secs(30));
         let mut runner = RUNNER.lock().unwrap();
-        let same =
-            matches!(runner.current.as_ref(), Some((run, _)) if run.started_at == started_at);
-        if !same || !run_live(&runner, pid) {
+        let source = match runner.current.as_ref() {
+            Some((run, _)) if run.started_at == started_at => run.source.clone(),
+            _ => return,
+        };
+        if !run_live(&runner, pid) {
             return;
         }
-        if stalled(runner.last_output, now_secs()) {
+        let limit = stall_for(&source);
+        if stalled(runner.last_output, now_secs(), limit) {
             runner.push_tail(format!(
                 "no output for {} min: killed",
-                UPGRADE_STALL.as_secs() / 60
+                limit.as_secs() / 60
             ));
             crate::logbook::breadcrumb("updates", "upgrade stalled: killed");
             kill_group(pid, "-KILL");
@@ -911,8 +943,8 @@ fn watchdog(pid: u32, started_at: u64) {
     }
 }
 
-fn stalled(last_output: u64, now: u64) -> bool {
-    now.saturating_sub(last_output) >= UPGRADE_STALL.as_secs()
+fn stalled(last_output: u64, now: u64, limit: Duration) -> bool {
+    now.saturating_sub(last_output) >= limit.as_secs()
 }
 
 /// The shim dir (`SUDO_SHIM`) ahead of `path`. Written under the state dir
@@ -944,7 +976,13 @@ fn write_sudo_shim(dir: &Path) -> std::io::Result<()> {
 
 /// Pipe → the run's tail, line by line as they arrive (so the panel sees
 /// progress, not a dump at the end). Both streams feed the same tail.
-fn tail_lines<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<()> {
+/// A package the line says just finished (Homebrew's bottle and cask lines)
+/// leaves the cached report at once, so the bar counts down during a
+/// one-command `brew upgrade` rather than at its end.
+fn tail_lines<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    source: String,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let Some(pipe) = pipe else { return };
         for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
@@ -952,9 +990,59 @@ fn tail_lines<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHan
             if line.is_empty() {
                 continue;
             }
+            let done = (source == BREW)
+                .then(|| brew_upgraded(&line))
+                .flatten()
+                .map(str::to_owned);
             RUNNER.lock().unwrap().push_tail(line);
+            if let Some(name) = done {
+                drop_item(&source, &name);
+            }
         }
     })
+}
+
+/// The formula or cask a Homebrew output line reports as installed: the
+/// beer-mug line (U+1F37A) then `/opt/homebrew/Cellar/<name>/<version>: 12
+/// files, 3MB`, or then `<name> was successfully upgraded!`.
+fn brew_upgraded(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('\u{1f37a}')?.trim_start();
+    if let Some(name) = rest.strip_suffix(" was successfully upgraded!") {
+        return Some(name.trim()).filter(|n| !n.is_empty() && !n.contains(' '));
+    }
+    let (_, after) = rest.split_once("/Cellar/")?;
+    after.split('/').next().filter(|n| !n.is_empty())
+}
+
+/// Take one package out of `source`'s cached row: it was just upgraded. A
+/// tap-qualified name (`user/tap/name`) matches its last part.
+fn drop_item(source: &str, name: &str) {
+    if let Some(report) = REPORT.lock().unwrap().as_mut() {
+        if let Some(row) = report.sources.iter_mut().find(|s| s.id == source) {
+            row.items
+                .retain(|i| i.name != name && i.name.rsplit('/').next() != Some(name));
+        }
+    }
+}
+
+/// Check one source again on its own thread and put its fresh row in the
+/// cached report: after each job, so the bar follows the batch instead of
+/// waiting for it to drain.
+fn recheck_source(id: &str) {
+    let Some(def) = SOURCES.iter().find(|d| d.id == id) else {
+        return;
+    };
+    let Some(bin) = locate(def.binary) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let fresh = check_source(def, &bin);
+        if let Some(report) = REPORT.lock().unwrap().as_mut() {
+            if let Some(row) = report.sources.iter_mut().find(|s| s.id == fresh.id) {
+                *row = fresh;
+            }
+        }
+    });
 }
 
 /// Force a refresh now; a no-op while one is already in flight (`r` in the
@@ -2103,8 +2191,101 @@ mod tests {
 
     #[test]
     fn stall_is_measured_from_the_last_line() {
-        assert!(!stalled(1_000, 1_000 + UPGRADE_STALL.as_secs() - 1));
-        assert!(stalled(1_000, 1_000 + UPGRADE_STALL.as_secs()));
+        let limit = stall_for("brew");
+        assert_eq!(limit, UPGRADE_STALL);
+        assert!(!stalled(1_000, 1_000 + limit.as_secs() - 1, limit));
+        assert!(stalled(1_000, 1_000 + limit.as_secs(), limit));
+    }
+
+    #[test]
+    fn an_app_store_download_gets_hours_before_it_counts_as_stalled() {
+        let limit = stall_for("mas");
+        assert_eq!(limit, ROOT_UPGRADE_STALL);
+        // Final Cut Pro, silent for 40 minutes on a slow line, is not stalled.
+        assert!(!stalled(1_000, 1_000 + 40 * 60, limit));
+    }
+
+    #[test]
+    fn brew_names_each_package_as_it_lands() {
+        assert_eq!(
+            brew_upgraded("\u{1f37a}  /opt/homebrew/Cellar/wrangler/4.51.0: 1,204 files, 98MB"),
+            Some("wrangler")
+        );
+        assert_eq!(
+            brew_upgraded(
+                "\u{1f37a}  /usr/local/Cellar/gcc/15.2.0_1: 1,600 files, 470MB, built in 3 seconds"
+            ),
+            Some("gcc")
+        );
+        assert_eq!(
+            brew_upgraded("\u{1f37a}  ghostty was successfully upgraded!"),
+            Some("ghostty")
+        );
+        assert_eq!(brew_upgraded("==> Upgrading wrangler"), None);
+        assert_eq!(
+            brew_upgraded("==> Pouring wrangler--4.51.0.arm64_tahoe.bottle.tar.gz"),
+            None
+        );
+        assert_eq!(brew_upgraded(""), None);
+    }
+
+    #[test]
+    fn app_store_upgrades_are_one_job_per_app_and_each_drops_at_once() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        let saved = REPORT.lock().unwrap().take();
+        let app = |name: &str, id: u32| UpdateItem {
+            name: name.into(),
+            installed: "1".into(),
+            available: "2".into(),
+            kind: None,
+            upgrade_command: format!("mas upgrade {id}"),
+            dismissed_until: 0,
+        };
+        let brew = |name: &str| UpdateItem {
+            upgrade_command: format!("brew upgrade {name}"),
+            ..app(name, 0)
+        };
+        *REPORT.lock().unwrap() = Some(UpdatesReport {
+            sources: vec![
+                UpdateSource {
+                    id: "mas".into(),
+                    items: vec![app("Kindle", 302584613), app("Numbers", 361304891)],
+                    ..Default::default()
+                },
+                UpdateSource {
+                    id: "brew".into(),
+                    items: vec![brew("wrangler"), brew("mitchmalone/tap/scuttler")],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            jobs_for("mas", None).unwrap(),
+            vec![
+                job_with("mas", Some("Kindle"), "mas upgrade 302584613"),
+                job_with("mas", Some("Numbers"), "mas upgrade 361304891"),
+            ]
+        );
+        drop_item("mas", "Kindle");
+        drop_item("brew", "scuttler");
+        let report = REPORT.lock().unwrap().take();
+        *REPORT.lock().unwrap() = saved;
+        let names = |id: &str| -> Vec<String> {
+            report
+                .as_ref()
+                .unwrap()
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| i.name.clone())
+                .collect()
+        };
+        assert_eq!(names("mas"), vec!["Numbers"]);
+        assert_eq!(names("brew"), vec!["wrangler"]);
     }
 
     #[test]
@@ -2300,7 +2481,7 @@ mod tests {
         let many: String = (0..(TAIL_LINES + 5))
             .map(|i| format!("line {i}\n"))
             .collect();
-        tail_lines(Some(std::io::Cursor::new(many.into_bytes())))
+        tail_lines(Some(std::io::Cursor::new(many.into_bytes())), "mise".into())
             .join()
             .unwrap();
         let tail = RUNNER
@@ -2452,6 +2633,9 @@ mod tests {
 
     #[test]
     fn jobs_for_all_is_one_job_per_present_source() {
+        // With no report, a root source has no apps to split into: one job.
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        let saved = REPORT.lock().unwrap().take();
         let expected: Vec<&str> = SOURCES
             .iter()
             .filter(|def| locate(def.binary).is_some())
@@ -2464,6 +2648,7 @@ mod tests {
         );
         assert!(jobs.iter().all(|j| j.item.is_none()));
         let one = jobs_for("brew", None).unwrap();
+        *REPORT.lock().unwrap() = saved;
         assert_eq!(one, vec![job_with("brew", None, "brew upgrade")]);
     }
 
