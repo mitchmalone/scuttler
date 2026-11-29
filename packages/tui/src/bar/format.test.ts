@@ -11,6 +11,7 @@ import {
   agentStateLabel,
   batteryLook,
   batteryState,
+  contextReading,
   contextTone,
   formatBarClock,
   groupAgents,
@@ -515,6 +516,27 @@ describe('session card', () => {
       'hot',
       'hot',
     ])
+  })
+
+  it('reads context as a percentage only when the window is known', () => {
+    expect(
+      contextReading(agent({ contextPct: 48, contextTokens: 480_000 })),
+    ).toEqual({
+      pct: 48,
+    })
+    expect(contextReading(agent({ contextPct: 0 }))).toEqual({ pct: 0 })
+    expect(contextReading(agent({ contextTokens: 412_345 }))).toEqual({
+      tokens: '412k tokens',
+    })
+    expect(
+      contextReading(agent({ contextPct: null, contextTokens: 1_250_000 })),
+    ).toEqual({
+      tokens: '1.3M tokens',
+    })
+    expect(contextReading(agent({ contextTokens: 900 }))).toEqual({
+      tokens: '900 tokens',
+    })
+    expect(contextReading(agent())).toBeNull()
   })
 
   it('caps at 16 tiles, the last one standing for the rest', () => {

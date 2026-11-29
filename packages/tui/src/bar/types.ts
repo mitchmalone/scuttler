@@ -34,9 +34,12 @@ export interface AgentSession {
   /** The screen rule that last set the state (rules.rs), so a card can say
    * why; absent until the pane has been looked at. */
   rule?: string | null
-  /** How full the agent's context is, 0–100, when its transcript says
+  /** How full the agent's context is, 0–100, only when its window is known
    * (Claude only); absent means unknown. */
   contextPct?: number | null
+  /** Context tokens used, when the transcript says, window known or not;
+   * shown raw when `contextPct` is absent. */
+  contextTokens?: number | null
   /** The session's own name when its agent reports one (Claude). */
   name?: string | null
 }
