@@ -5,6 +5,28 @@
 
 ---
 
+### 2026-11-30 · A Wi-Fi password joins through CoreWLAN, never on networksetup's argv
+
+- **Context.** The wifi panel joined a new network with
+  `networksetup -setairportnetwork <iface> <ssid> <password>`, so the password sat on
+  argv for the life of the process, readable by `ps` (readiness review 2026-11-08,
+  section 4).
+  `networksetup` takes the password nowhere else: not stdin, not the environment.
+- **Decision.** A join with a password calls CoreWLAN in-process
+  (`corewlan::associate`): `scanForNetworksWithName:error:` for the SSID, the strongest
+  hit, `associateToNetwork:password:error:`. A join without one (a known network, its
+  password in the keychain) keeps `networksetup`, which then carries only interface and
+  SSID. `wifi::connect_plan` decides, and its tests prove the password never reaches an
+  argv; another test checks the selectors' type encodings against the CoreWLAN on the
+  machine. No fallback to argv: a CoreWLAN failure is reported, not retried the old way.
+  The leading-dash password guard is gone with the argument it guarded.
+- **Rejected.** Writing the password to the keychain first and joining without it: the
+  Wi-Fi item lives in the System keychain, which needs admin rights.
+- **Open.** Unverified live: whether the scan finds the SSID without Location Services
+  (macOS 14+ redacts SSIDs in scan results; the scan is by name, so it may still
+  match), and that the join asks for nothing (invariant 1). A failure there shows as
+  "<ssid> not found nearby" or CoreWLAN's own error in the panel.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app

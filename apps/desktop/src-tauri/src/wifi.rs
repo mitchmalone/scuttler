@@ -3,7 +3,9 @@
 //! `scutil` give away without Location Services. Scanning goes through
 //! `system_profiler SPAirPortDataType -json` (2026-08-16), which reports
 //! nearby SSIDs without the Location opt-in CoreWLAN would need; it takes
-//! seconds, so the command is async and the panel shows a spinner.
+//! seconds, so the command is async and the panel shows a spinner. Joining
+//! with a password goes through CoreWLAN in-process (`ConnectPlan`), so the
+//! password is never on a process's argv.
 
 use serde::Serialize;
 
@@ -74,17 +76,46 @@ pub fn known_networks() -> Vec<String> {
     .unwrap_or_default()
 }
 
+/// How a join runs. A password never goes on a process's argv, which any
+/// process can read (`ps`): with one, the join is CoreWLAN's
+/// `associateToNetwork:password:error:` in-process (`corewlan::associate`).
+/// Without one (a known network, its password already in the keychain),
+/// `networksetup -setairportnetwork` carries only the interface and SSID.
+#[derive(Debug, PartialEq, Eq)]
+enum ConnectPlan {
+    Networksetup(Vec<String>),
+    Associate,
+}
+
+fn connect_plan(iface: &str, ssid: &str, password: Option<&str>) -> CmdResult<ConnectPlan> {
+    validate_ssid(ssid)?;
+    match password {
+        Some(pw) => {
+            validate_password(pw)?;
+            Ok(ConnectPlan::Associate)
+        }
+        None => Ok(ConnectPlan::Networksetup(vec![
+            "-setairportnetwork".into(),
+            iface.into(),
+            ssid.into(),
+        ])),
+    }
+}
+
 pub fn connect(ssid: &str, password: Option<&str>) -> CmdResult<()> {
     let iface = wifi_iface().ok_or_else(|| CmdError::Internal("no wifi interface".into()))?;
-    validate_ssid(ssid)?;
-    let mut args = vec!["-setairportnetwork", iface.as_str(), ssid];
-    if let Some(pw) = password {
-        validate_password(pw)?;
-        args.push(pw);
+    match (connect_plan(&iface, ssid, password)?, password) {
+        (ConnectPlan::Associate, Some(pw)) => {
+            crate::corewlan::associate(ssid, pw).map_err(CmdError::Internal)
+        }
+        (ConnectPlan::Networksetup(args), _) => {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            let out = run("/usr/sbin/networksetup", &args)
+                .ok_or_else(|| CmdError::Internal("networksetup failed to run".into()))?;
+            parse_connect_result(&out).map_err(CmdError::Internal)
+        }
+        (ConnectPlan::Associate, None) => Err(CmdError::Internal("wifi password missing".into())),
     }
-    let out = run("/usr/sbin/networksetup", &args)
-        .ok_or_else(|| CmdError::Internal("networksetup failed to run".into()))?;
-    parse_connect_result(&out).map_err(CmdError::Internal)
 }
 
 /// One scan hit; `signal` is dBm (larger = stronger) when the OS reports it.
@@ -187,10 +218,10 @@ fn validate_ssid(ssid: &str) -> CmdResult<()> {
     Ok(())
 }
 
-/// Same option-injection guard as SSIDs (WPA passphrases are 8–63 chars; a
-/// leading dash would read as a networksetup flag). Never echo the value back.
+/// WPA passphrases are at most 63 chars. The password is never an argument
+/// (`ConnectPlan`), so no option-injection guard. Never echo the value back.
 fn validate_password(pw: &str) -> CmdResult<()> {
-    if pw.is_empty() || pw.len() > 63 || pw.starts_with('-') {
+    if pw.is_empty() || pw.len() > 63 {
         return Err(CmdError::Internal("bad wifi password".into()));
     }
     Ok(())
@@ -324,9 +355,36 @@ mod tests {
     #[test]
     fn rejects_bad_passwords() {
         assert!(validate_password("").is_err());
-        assert!(validate_password("-hunter2").is_err());
         assert!(validate_password(&"x".repeat(64)).is_err());
         assert!(validate_password("correct horse battery").is_ok());
+        // Never an argument any more, so a leading dash is just a character.
+        assert!(validate_password("-hunter2").is_ok());
+    }
+
+    #[test]
+    fn a_password_never_reaches_argv() {
+        // argv is readable by other processes (`ps`): a join with a password
+        // goes through CoreWLAN in-process, never networksetup.
+        let plan = connect_plan("en0", "Cafe", Some("hunter2-secret")).unwrap();
+        assert_eq!(plan, ConnectPlan::Associate);
+        // A known network (password in the keychain) keeps networksetup, with
+        // nothing secret on its argv.
+        let plan = connect_plan("en0", "Home", None).unwrap();
+        assert_eq!(
+            plan,
+            ConnectPlan::Networksetup(vec![
+                "-setairportnetwork".into(),
+                "en0".into(),
+                "Home".into()
+            ])
+        );
+    }
+
+    #[test]
+    fn connect_plan_validates_before_anything_runs() {
+        assert!(connect_plan("en0", "--force", None).is_err());
+        assert!(connect_plan("en0", "", Some("hunter2-secret")).is_err());
+        assert!(connect_plan("en0", "Cafe", Some("")).is_err());
     }
 
     #[test]
