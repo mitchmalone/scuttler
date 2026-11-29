@@ -26,15 +26,15 @@
     "verify": "pnpm verify:shell && pnpm verify:node && pnpm verify:rust"
   },
   "devDependencies": {
-    "@commitlint/cli": "^19",
+    "@commitlint/cli": "^21",
     "@commitlint/config-conventional": "^19",
     "@eslint/js": "^9",
-    "@trivago/prettier-plugin-sort-imports": "^5.2.2",
+    "@trivago/prettier-plugin-sort-imports": "^6.0.3",
     "dependency-cruiser": "^18.9.0",
     "eslint": "^9",
     "eslint-config-prettier": "^10",
     "eslint-plugin-react-hooks": "^5",
-    "lefthook": "^1",
+    "lefthook": "^2",
     "prettier": "^3",
     "typescript": "~6.0.3",
     "typescript-eslint": "^8"

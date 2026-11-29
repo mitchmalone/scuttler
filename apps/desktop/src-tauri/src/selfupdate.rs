@@ -261,7 +261,12 @@ fn sha256_file(path: &Path) -> Result<String, String> {
         }
         hasher.update(&buf[..n]);
     }
-    Ok(format!("{:x}", hasher.finalize()))
+    // sha2 0.11's digest is a byte array with no `LowerHex`, so spell the hex out.
+    Ok(hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 /// The digest `SHA256SUMS` lists for `name` (`<hex>  <name>` per line). Pure.
@@ -460,6 +465,18 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sha256_file_is_lowercase_hex() {
+        let path = std::env::temp_dir().join(format!("scuttler-sha256-{}", std::process::id()));
+        fs::write(&path, b"abc").unwrap();
+        let got = sha256_file(&path);
+        let _ = fs::remove_file(&path);
+        assert_eq!(
+            got.unwrap(),
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        );
+    }
 
     #[test]
     fn version_order() {
