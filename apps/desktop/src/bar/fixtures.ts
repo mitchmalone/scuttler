@@ -8,6 +8,7 @@ import type {
   AgentSession,
   BarHoverApi,
   BarSnapshot,
+  BarWidget,
   BatteryDetail,
   WifiDetail,
 } from '@scuttler/tui'
@@ -157,6 +158,128 @@ const WEATHER_PLUGIN: PluginState = {
   restarts: 0,
   running: true,
   panel: null,
+}
+
+const ARR_RADARR = 'http://media.local:7878'
+const ARR_SONARR = 'http://media.local:8989'
+const open = (value: string) => ({ type: 'open' as const, value })
+
+/** The arr reference widget (`apps/desktop/widgets/arr.ts`) on a busy day,
+ * shaped like its `toView`: an issue on top, all three sections, the footer.
+ * The titles are the long ones the card was widened for. The widget itself
+ * reads `node:fs`, so the story carries its output rather than running it. */
+export function arrWidget(): BarWidget {
+  const t = nowSecs()
+  return {
+    id: 'arr',
+    name: 'Media stack',
+    zone: 'right',
+    icon: 'clapperboard',
+    view: {
+      icon: 'clapperboard',
+      label: null,
+      tone: 'warn',
+      busy: true,
+      click: open(ARR_RADARR),
+      card: {
+        title: 'Media stack',
+        subtitle: '1 issue · 1 downloading · 2 new today',
+        rows: [
+          {
+            dot: 'warn',
+            text: 'Severance S02E04 aired, not grabbed',
+            hint: 'Sonarr',
+            action: open(`${ARR_SONARR}/series/severance`),
+          },
+        ],
+        sections: [
+          {
+            title: 'In flight',
+            rows: [
+              {
+                dot: 'accent',
+                text: 'Monarch: Legacy of Monsters S01E02 · Secrets and Lies',
+                hint: '62% · 4m',
+                progress: 62,
+                action: open(`${ARR_SONARR}/activity/queue`),
+              },
+            ],
+          },
+          {
+            title: 'Recently added',
+            rows: [
+              {
+                dot: 'ok',
+                text: 'Shang-Chi and the Legend of the Ten Rings (2021)',
+                hint: '2h',
+                badge: { text: '4K DV', tone: 'accent' },
+                action: open(`${ARR_RADARR}/movie/shang-chi-2021`),
+              },
+              {
+                dot: 'ok',
+                text: 'Monarch: Legacy of Monsters S01E01 · Aftermath',
+                hint: '5h',
+                badge: { text: '1080p' },
+                action: open(`${ARR_SONARR}/series/monarch`),
+              },
+              {
+                dot: 'ok',
+                text: 'Eternals (2021)',
+                hint: '2d',
+                badge: { text: '4K HDR', tone: 'accent' },
+                action: open(`${ARR_RADARR}/movie/eternals-2021`),
+              },
+            ],
+          },
+          {
+            title: 'Coming up',
+            rows: [
+              {
+                dot: 'muted',
+                text: 'Monarch: Legacy of Monsters S01E03',
+                hint: 'Thu',
+                action: open(`${ARR_SONARR}/series/monarch`),
+              },
+              {
+                dot: 'muted',
+                text: 'Dune: Part Three',
+                hint: 'digital · 3 Dec',
+                action: open(`${ARR_RADARR}/movie/dune-part-three`),
+              },
+            ],
+          },
+        ],
+        footer: { left: '5 movies · 2 shows', right: '2.9 TB free' },
+        hint: null,
+      },
+    },
+    error: null,
+    lastOk: t,
+    updatedAt: t,
+  }
+}
+
+/** The arr card on Mitch's real data (2026-11-24): nothing downloading, both
+ * calendars empty, so Recently added is the only section. */
+export function arrWidgetQuiet(): BarWidget {
+  const busy = arrWidget()
+  const recent = busy.view?.card?.sections?.[1]
+  return {
+    ...busy,
+    view: {
+      ...busy.view,
+      tone: 'ok',
+      busy: false,
+      card: {
+        title: 'Media stack',
+        subtitle: '2 new today',
+        rows: [],
+        sections: recent ? [recent] : [],
+        footer: { left: '5 movies · 2 shows', right: '2.9 TB free' },
+        hint: null,
+      },
+    },
+  }
 }
 
 export function snapshot(over: Partial<BarSnapshot> = {}): BarSnapshot {
