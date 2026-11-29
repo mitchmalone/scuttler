@@ -1116,11 +1116,19 @@ fn safe_file_name(name: &str) -> Result<String, String> {
     Ok(name)
 }
 
-/// Fetch a widget's source over HTTPS. Only http(s) URLs; size-capped.
-fn download(url: &str) -> Result<(String, Vec<u8>), String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("only http(s) URLs".into());
+/// A widget is code that runs as the user: fetched over `https://` only,
+/// never in the clear.
+fn check_https(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") {
+        Ok(())
+    } else {
+        Err("only https:// URLs".into())
     }
+}
+
+/// Fetch a widget's source over HTTPS. Only https URLs; size-capped.
+fn download(url: &str) -> Result<(String, Vec<u8>), String> {
+    check_https(url)?;
     let name = safe_file_name(url.split(['?', '#']).next().unwrap_or(url))?;
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
@@ -1511,6 +1519,16 @@ mod tests {
         assert!(safe_file_name(".hidden").is_err());
         assert!(safe_file_name("dir/").is_err());
         assert!(download("ftp://x/y").is_err());
+    }
+
+    #[test]
+    fn widget_downloads_are_https_only() {
+        assert!(check_https("https://example.com/w.py").is_ok());
+        // A widget is code that runs as the user: never fetched in the clear.
+        assert!(check_https("http://example.com/w.py").is_err());
+        assert!(check_https("ftp://example.com/w.py").is_err());
+        assert!(check_https("file:///tmp/w.py").is_err());
+        assert!(download("http://example.com/w.py").is_err());
     }
 
     #[test]
