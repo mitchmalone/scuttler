@@ -3,10 +3,13 @@
 //! GitHub Releases feed — the same feed the site's `release.json` is cut from —
 //! and sends nothing about the user (invariant 2: the request serves the user,
 //! it does not report on them). The install downloads the release zip, checks
-//! its sha256 against the release's `SHA256SUMS`, expands it, verifies the
-//! bundle's signature against the *running* app's team with `codesign`, swaps
-//! the bundle in place by two renames, and relaunches. Nothing is installed
-//! unless every check passes; the running app survives any failure untouched.
+//! its sha256 against the release's `SHA256SUMS`, lists its entries and refuses
+//! any that would leave the stage, expands it into a fresh private directory,
+//! verifies the bundle's signature as Developer ID for the *running* app's
+//! team with `codesign`, swaps the bundle in place by two renames, and
+//! relaunches. Every request is `https` to a GitHub release host, redirects
+//! included (DECISIONS 2026-11-30). Nothing is installed unless every check
+//! passes; the running app survives any failure untouched.
 //!
 //! Never offered from a build that is not a signed `.app` — a `tauri dev` run
 //! or an ad-hoc dev-install has no team to verify against.
@@ -69,6 +72,8 @@ pub enum UpdateError {
     SymlinkEscapes { name: String, target: String },
     #[error("create {0}: {1}")]
     Stage(String, String),
+    #[error("cannot pin the signature to {0:?}")]
+    Identity(String),
 }
 
 impl From<UpdateError> for String {
@@ -379,10 +384,47 @@ pub fn sum_for(sums: &str, name: &str) -> Option<String> {
     })
 }
 
-/// `codesign --verify` against the running app's team: the download must be
-/// intact, strictly valid, nested code included, and signed by *us*.
-fn verify_signature(app: &Path, team: &str) -> Result<(), String> {
-    let requirement = format!("anchor apple generic and certificate leaf[subject.OU] = \"{team}\"");
+/// Pure: the requirement a release must satisfy, which is the designated
+/// requirement Developer ID signing gives the bundle (`scripts/release.sh`
+/// signs with "Developer ID Application" and refuses to ship anything else):
+/// this bundle id, Apple's root, an intermediate carrying the Developer ID CA
+/// extension (…6.2.6), a leaf carrying the Developer ID Application extension
+/// (…6.1.13), and our team. Mac App Store, Apple Development and ad-hoc
+/// signatures for the same team no longer pass. Both values come from the
+/// running bundle and are held to plain characters before they are quoted
+/// into the requirement language.
+pub fn signing_requirement(bundle_id: &str, team: &str) -> Result<String, UpdateError> {
+    let plain = |s: &str, extra: &str| {
+        !s.is_empty()
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || extra.contains(c))
+    };
+    if !plain(bundle_id, ".-") {
+        return Err(UpdateError::Identity(bundle_id.into()));
+    }
+    if !plain(team, "") {
+        return Err(UpdateError::Identity(team.into()));
+    }
+    Ok(format!(
+        "identifier \"{bundle_id}\" and anchor apple generic \
+         and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+         and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+         and certificate leaf[subject.OU] = \"{team}\""
+    ))
+}
+
+/// `codesign -R` and `csreq -r` read their argument as a *file path* unless it
+/// starts with `=`; bare requirement text fails as "No such file or directory
+/// / invalid requirement specification", rejecting a good release.
+fn requirement_arg(requirement: &str) -> String {
+    format!("={requirement}")
+}
+
+/// `codesign --verify` against the running app's identity: the download must
+/// be intact, strictly valid, nested code included, and Developer ID signed by
+/// *us*.
+fn verify_signature(app: &Path, bundle_id: &str, team: &str) -> Result<(), String> {
+    let requirement = requirement_arg(&signing_requirement(bundle_id, team)?);
     let out = Command::new("/usr/bin/codesign")
         .args(["--verify", "--deep", "--strict", "-R", &requirement])
         .arg(app)
@@ -703,8 +745,8 @@ pub fn install(progress: &dyn Fn(String)) -> Result<(), String> {
             latest.version
         ));
     }
-    verify_signature(&new_app, &id.team)?;
-    progress(format!("signed by team {} · ok", id.team));
+    verify_signature(&new_app, &id.bundle_id, &id.team)?;
+    progress(format!("Developer ID, team {} · ok", id.team));
 
     progress(format!(
         "installing {} → {}",
@@ -1163,6 +1205,49 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         assert_eq!(fine, Ok(()));
         assert!(matches!(escaped, Err(UpdateError::SymlinkEscapes { .. })));
+    }
+
+    #[test]
+    fn the_requirement_is_developer_id_for_our_team() {
+        assert_eq!(
+            signing_requirement("com.mitchmalone.scuttlarr", "ABCDE12345").unwrap(),
+            "identifier \"com.mitchmalone.scuttlarr\" and anchor apple generic \
+             and certificate 1[field.1.2.840.113635.100.6.2.6] exists \
+             and certificate leaf[field.1.2.840.113635.100.6.1.13] exists \
+             and certificate leaf[subject.OU] = \"ABCDE12345\""
+        );
+        // Nothing that could close the quote and extend the requirement.
+        for team in ["", "ABC\" or anchor apple", "ABC DEF", "not set"] {
+            assert_eq!(
+                signing_requirement("com.mitchmalone.scuttlarr", team),
+                Err(UpdateError::Identity(team.into()))
+            );
+        }
+        assert!(signing_requirement("com.x\" or \"y", "ABCDE12345").is_err());
+    }
+
+    /// The system's own compiler takes the argument exactly as `codesign` is
+    /// handed it: as requirement text, and well-formed.
+    #[test]
+    fn the_requirement_compiles_as_text() {
+        let requirement = signing_requirement("com.mitchmalone.scuttlarr", "ABCDE12345").unwrap();
+        let compiled = |arg: &str| {
+            Command::new("/usr/bin/csreq")
+                .args(["-t", "-r", arg])
+                .output()
+                .unwrap()
+        };
+        let out = compiled(&requirement_arg(&requirement));
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("1.2.840.113635.100.6.1.13"), "{text}");
+        assert!(text.contains("ABCDE12345"), "{text}");
+        // Without the `=` the same text is taken for a path and refused.
+        assert!(!compiled(&requirement).status.success());
     }
 
     #[test]
