@@ -5,6 +5,26 @@
 
 ---
 
+### 2026-11-30 · tauri-nspanel is pinned by rev, and a refused style mask is logged, not fatal
+
+- **Context.** `tauri-nspanel` was a git dependency on the `v2.1` branch with only the
+  lockfile holding it still (readiness review 2026-11-08). The bump to `3ffa93e` (2.1.1)
+  makes `set_style_mask` return a `Result`: an AppKit exception is caught instead of
+  aborting. The same call now also sets the WindowServer activation-prevention tag
+  through the private `_setPreventsActivation:` when the window responds to it, and
+  panel conversion adds a `windowLevel` method to the webview's class for input-method
+  windows. Both touch the focus path (invariant 6) and neither can be tested in-process.
+- **Decision.** `Cargo.toml` names the full `rev`; moving it is a deliberate change with
+  the upstream diff read and the focus checklist run. One helper,
+  `panel::set_nonactivating`, serves the launcher, the bars and the loupe: replace the
+  mask as before; if AppKit refuses, add the flag to the existing mask; if that fails
+  too, log `[scuttler <who>] ...` and carry on with the window as Tauri built it.
+- **Rejected.** Failing `init` on the error: a launcher that activates on click is a
+  regression the log names, no launcher is no app. Switching to upstream's preferred
+  `add_style_mask` outright: it keeps Tauri's structural flags, a different window than
+  the one the focus discipline was proven on. Ignoring the `Result`: the one failure
+  that breaks invariant 6 would be silent.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app

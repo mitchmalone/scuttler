@@ -20,9 +20,7 @@ use std::ffi::c_void;
 
 use tauri::{AppHandle, Emitter, LogicalPosition, LogicalSize, Manager};
 use tauri::{WebviewUrl, WebviewWindowBuilder};
-use tauri_nspanel::{
-    tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt,
-};
+use tauri_nspanel::{tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, WebviewWindowExt};
 
 use crate::error::{CmdError, CmdResult};
 
@@ -199,7 +197,7 @@ pub fn show(app: &AppHandle, zoom: u32, size: u32) -> CmdResult<()> {
             .to_panel::<LoupePanel>()
             .map_err(|e| CmdError::Internal(format!("loupe to_panel: {e}")))?;
         panel.set_level(PanelLevel::ScreenSaver.value());
-        panel.set_style_mask(StyleMask::empty().nonactivating_panel().into());
+        crate::panel::set_nonactivating(panel.as_ref(), "loupe");
         panel.set_collection_behavior(
             CollectionBehavior::new()
                 .can_join_all_spaces()

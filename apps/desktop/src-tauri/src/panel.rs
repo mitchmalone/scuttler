@@ -1,6 +1,6 @@
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager};
 use tauri_nspanel::{
-    tauri_panel, CollectionBehavior, ManagerExt, PanelLevel, StyleMask, WebviewWindowExt,
+    tauri_panel, CollectionBehavior, ManagerExt, Panel, PanelLevel, StyleMask, WebviewWindowExt,
 };
 
 use crate::error::{CmdError, CmdResult};
@@ -20,6 +20,27 @@ tauri_panel! {
     })
 }
 
+/// Make a freshly converted panel non-activating: it can show, and take key status if its
+/// class allows, without scuttler becoming the active app (invariant 6). Shared by the
+/// launcher, the bars and the loupe so all three fail the same way.
+///
+/// AppKit can refuse a style mask by raising; tauri-nspanel hands that back as an error
+/// instead of aborting the process. Replacing the mask is what scuttler has always done,
+/// so it goes first. If AppKit rejects the replacement, adding the one flag to whatever
+/// mask the window already has is the gentler ask. If both fail the window stays as Tauri
+/// built it and the app carries on: a panel that activates on click is a focus regression
+/// the log names, a missing launcher is no app at all.
+pub fn set_nonactivating(panel: &dyn Panel, who: &str) {
+    let mask = StyleMask::empty().nonactivating_panel();
+    let Err(replace) = panel.set_style_mask(mask.into()) else {
+        return;
+    };
+    eprintln!("[scuttler {who}] nonactivating style mask rejected, adding it instead: {replace}");
+    if let Err(add) = panel.add_style_mask(mask.into()) {
+        eprintln!("[scuttler {who}] nonactivating style mask not applied, may take focus: {add}");
+    }
+}
+
 /// Convert the main window into the non-activating floating panel. The whole product hangs
 /// on this dance: the panel takes key status (so typing lands in it) without ever activating
 /// scuttler, so dismissing it hands focus straight back to whatever was frontmost.
@@ -33,7 +54,7 @@ pub fn init(app: &AppHandle) -> CmdResult<()> {
         .map_err(|e| CmdError::Internal(format!("to_panel failed: {e}")))?;
 
     panel.set_level(PanelLevel::Status.value());
-    panel.set_style_mask(StyleMask::empty().nonactivating_panel().into());
+    set_nonactivating(panel.as_ref(), "panel");
     panel.set_collection_behavior(
         CollectionBehavior::new()
             .full_screen_auxiliary()

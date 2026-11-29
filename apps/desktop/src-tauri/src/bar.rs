@@ -11,7 +11,7 @@ use std::process::Command;
 
 use serde::Serialize;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
-use tauri_nspanel::{tauri_panel, CollectionBehavior, PanelLevel, StyleMask, WebviewWindowExt};
+use tauri_nspanel::{tauri_panel, CollectionBehavior, PanelLevel, WebviewWindowExt};
 
 use crate::error::{CmdError, CmdResult};
 
@@ -403,7 +403,7 @@ fn build(app: &AppHandle, label: &str, notched: bool) -> CmdResult<()> {
     if !crate::bar_constrain::install(c"BarPanel") {
         eprintln!("[scuttler bar] constrain override failed; bar may sit low");
     }
-    panel.set_style_mask(StyleMask::empty().nonactivating_panel().into());
+    crate::panel::set_nonactivating(panel.as_ref(), "bar");
     panel.set_collection_behavior(
         CollectionBehavior::new()
             .can_join_all_spaces()

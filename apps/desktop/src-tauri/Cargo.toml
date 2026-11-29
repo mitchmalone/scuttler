@@ -20,7 +20,9 @@ tauri = { version = "2", features = [
   "image-png",
 ] }
 tauri-plugin-global-shortcut = "2"
-tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
+# Pinned by rev (DECISIONS 2026-11-30): a bump means reading the upstream diff and
+# running the focus checklist, not following the v2.1 branch.
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "3ffa93ed14e0f8e857e43619b4157f2a685d35a4" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Agent screen rules (rules.rs): both already in the tree through tauri, so no new weight.
