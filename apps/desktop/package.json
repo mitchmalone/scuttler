@@ -18,13 +18,13 @@
     "@scuttler/tui": "workspace:*",
     "@tauri-apps/api": "^2",
     "lucide-react": "^1.80.0",
-    "react": "^19.1.0",
-    "react-dom": "^19.1.0"
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
   },
   "devDependencies": {
     "@tauri-apps/cli": "^2",
-    "@types/react": "^19.1.8",
-    "@types/react-dom": "^19.1.6",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^4.6.0",
     "bun-types": "^1.4.5",
     "typescript": "~6.0.3",
