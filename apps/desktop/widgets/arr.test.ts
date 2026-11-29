@@ -563,6 +563,34 @@ describe('arr view', () => {
     })
   })
 
+  it('drops empty sections: recent imports only is a one-section card', () => {
+    // Mitch's real data on 2026-11-24: nothing downloading, both calendars
+    // empty. The card carries one titled section and no empty ones.
+    const v = toView(
+      [
+        up('radarr', RADARR, {
+          library: 5,
+          recent: [
+            {
+              app: 'radarr',
+              key: 'movie:2',
+              title: 'Shang-Chi and the Legend of the Ten Rings (2021)',
+              at: NOW - 2 * 60 * MIN,
+              badge: { text: '4K DV', tone: 'accent' },
+            },
+          ],
+        }),
+      ],
+      NOW,
+    )
+    expect(v.card?.rows).toEqual([])
+    expect(v.card?.sections?.map((s) => s.title)).toEqual(['Recently added'])
+    // A real title is under the cap, so it reaches the card whole.
+    expect(v.card?.sections?.[0]?.rows[0]?.text).toBe(
+      'Shang-Chi and the Legend of the Ten Rings (2021)',
+    )
+  })
+
   it('counts imports since midnight as new', () => {
     const midnight = new Date(NOW)
     midnight.setHours(0, 0, 0, 0)

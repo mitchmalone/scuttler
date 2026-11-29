@@ -1458,7 +1458,7 @@ export function BarWidgetCard({
   return (
     <BarCard variant="widget" cardRef={cardRef}>
       <div className="bar-widget-head">
-        <WidgetGlyph name={view?.icon ?? widget.icon} size={20} />
+        <WidgetGlyph name={view?.icon ?? widget.icon} size={24} />
         <div>
           <BarCardTitle>{card?.title ?? widget.name}</BarCardTitle>
           {card?.subtitle && (
