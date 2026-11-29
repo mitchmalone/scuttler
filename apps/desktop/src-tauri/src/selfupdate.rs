@@ -27,6 +27,68 @@ pub const SOURCE_ID: &str = "scuttler";
 const RELEASES_LATEST: &str = "https://api.github.com/repos/mitchmalone/scuttler/releases/latest";
 /// A release zip larger than this is refused rather than downloaded.
 const MAX_ZIP_BYTES: u64 = 200 * 1024 * 1024;
+/// The only hosts a request may go to, first hop or redirect: the feed, the
+/// release assets' `browser_download_url`, and the two hosts GitHub redirects a
+/// release download to (DECISIONS 2026-11-30).
+const ALLOWED_HOSTS: [&str; 4] = [
+    "api.github.com",
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com",
+];
+/// Redirects followed per request, each one checked like the first URL.
+const MAX_REDIRECTS: usize = 5;
+
+/// Why the updater refused something before trusting it. Shown as the row's
+/// error or the install's last line.
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+pub enum UpdateError {
+    #[error("refused URL: {0} is not a URL")]
+    UrlInvalid(String),
+    #[error("refused URL: {0} is not https")]
+    UrlNotHttps(String),
+    #[error("refused URL: {0} is not a GitHub release host")]
+    UrlHostNotAllowed(String),
+    #[error("refused URL: {0} carries credentials or a port")]
+    UrlNotPlain(String),
+    #[error("redirect without a Location header")]
+    RedirectWithoutLocation,
+    #[error("more than {MAX_REDIRECTS} redirects; refused")]
+    TooManyRedirects,
+    #[error("{0}")]
+    Http(String),
+}
+
+impl From<UpdateError> for String {
+    fn from(e: UpdateError) -> Self {
+        e.to_string()
+    }
+}
+
+/// Pure: a URL the updater may request. `https`, one of `ALLOWED_HOSTS`
+/// exactly (no subdomain, no lookalike), no userinfo, the default port.
+pub fn check_url(raw: &str) -> Result<url::Url, UpdateError> {
+    let url = url::Url::parse(raw).map_err(|_| UpdateError::UrlInvalid(raw.into()))?;
+    if url.scheme() != "https" {
+        return Err(UpdateError::UrlNotHttps(raw.into()));
+    }
+    if !url.username().is_empty() || url.password().is_some() || url.port().is_some() {
+        return Err(UpdateError::UrlNotPlain(raw.into()));
+    }
+    match url.host_str() {
+        Some(host) if ALLOWED_HOSTS.contains(&host) => Ok(url),
+        _ => Err(UpdateError::UrlHostNotAllowed(raw.into())),
+    }
+}
+
+/// Pure: where a redirect leads, resolved against the URL that answered and
+/// held to the same rules as a first hop.
+pub fn next_hop(from: &url::Url, location: &str) -> Result<url::Url, UpdateError> {
+    let to = from
+        .join(location)
+        .map_err(|_| UpdateError::UrlInvalid(location.into()))?;
+    check_url(to.as_str())
+}
 
 static CHECK_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -106,6 +168,10 @@ fn agent() -> ureq::Agent {
         .timeout(Duration::from_secs(30))
         // The app's name, nothing about the machine or the person.
         .user_agent("scuttler")
+        // Redirects are followed by `get`, one checked hop at a time; ureq
+        // would follow them to any host.
+        .redirects(0)
+        .https_only(true)
         .build()
 }
 
@@ -116,13 +182,36 @@ pub struct Latest {
     pub sums_url: String,
 }
 
+/// The one way a request leaves this module: `url` and every redirect after
+/// it pass `check_url` before anything is sent.
+fn get(
+    agent: &ureq::Agent,
+    url: &str,
+    accept: Option<&str>,
+) -> Result<ureq::Response, UpdateError> {
+    let mut url = check_url(url)?;
+    for _ in 0..=MAX_REDIRECTS {
+        let mut request = agent.request_url("GET", &url);
+        if let Some(accept) = accept {
+            request = request.set("Accept", accept);
+        }
+        let response = request
+            .call()
+            .map_err(|e| UpdateError::Http(short_err(&e)))?;
+        if !(300..400).contains(&response.status()) {
+            return Ok(response);
+        }
+        let location = response
+            .header("location")
+            .ok_or(UpdateError::RedirectWithoutLocation)?;
+        url = next_hop(&url, location)?;
+    }
+    Err(UpdateError::TooManyRedirects)
+}
+
 /// The newest stable release's version and asset URLs, or why not.
 fn latest(agent: &ureq::Agent) -> Result<Latest, String> {
-    let response = agent
-        .get(RELEASES_LATEST)
-        .set("Accept", "application/vnd.github+json")
-        .call()
-        .map_err(|e| short_err(&e))?;
+    let response = get(agent, RELEASES_LATEST, Some("application/vnd.github+json"))?;
     let text = response.into_string().map_err(|e| e.to_string())?;
     let body: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     parse_latest(&body)
@@ -144,6 +233,9 @@ pub fn parse_latest(body: &serde_json::Value) -> Result<Latest, String> {
     let zip_url = url_of(&zip_name).ok_or_else(|| format!("release {tag} has no {zip_name}"))?;
     let sums_url =
         url_of("SHA256SUMS").ok_or_else(|| format!("release {tag} has no SHA256SUMS"))?;
+    // A release whose assets live anywhere else is not offered at all.
+    check_url(&zip_url)?;
+    check_url(&sums_url)?;
     Ok(Latest {
         version,
         zip_url,
@@ -228,7 +320,7 @@ pub fn cleanup() {
 }
 
 fn get_to_file(agent: &ureq::Agent, url: &str, dest: &Path) -> Result<u64, String> {
-    let response = agent.get(url).call().map_err(|e| short_err(&e))?;
+    let response = get(agent, url, None)?;
     let mut file = fs::File::create(dest).map_err(|e| e.to_string())?;
     let n = std::io::copy(
         &mut response.into_reader().take(MAX_ZIP_BYTES + 1),
@@ -242,10 +334,7 @@ fn get_to_file(agent: &ureq::Agent, url: &str, dest: &Path) -> Result<u64, Strin
 }
 
 fn get_text(agent: &ureq::Agent, url: &str) -> Result<String, String> {
-    agent
-        .get(url)
-        .call()
-        .map_err(|e| short_err(&e))?
+    get(agent, url, None)?
         .into_string()
         .map_err(|e| e.to_string())
 }
@@ -466,6 +555,8 @@ fn now_secs() -> u64 {
 mod tests {
     use super::*;
 
+    const DL: &str = "https://github.com/mitchmalone/scuttler/releases/download/v0.7.0";
+
     #[test]
     fn sha256_file_is_lowercase_hex() {
         let path = std::env::temp_dir().join(format!("scuttler-sha256-{}", std::process::id()));
@@ -494,20 +585,103 @@ mod tests {
         let body = serde_json::json!({
             "tag_name": "v0.7.0",
             "assets": [
-                {"name": "scuttler-0.7.0.dmg", "browser_download_url": "https://x/d"},
-                {"name": "scuttler-0.7.0.zip", "browser_download_url": "https://x/z"},
-                {"name": "SHA256SUMS", "browser_download_url": "https://x/s"}
+                {"name": "scuttler-0.7.0.dmg", "browser_download_url": format!("{DL}/scuttler-0.7.0.dmg")},
+                {"name": "scuttler-0.7.0.zip", "browser_download_url": format!("{DL}/scuttler-0.7.0.zip")},
+                {"name": "SHA256SUMS", "browser_download_url": format!("{DL}/SHA256SUMS")}
             ]
         });
         let l = parse_latest(&body).unwrap();
         assert_eq!(l.version, "0.7.0");
         assert_eq!(l.zip_name, "scuttler-0.7.0.zip");
-        assert_eq!(l.zip_url, "https://x/z");
-        assert_eq!(l.sums_url, "https://x/s");
+        assert_eq!(l.zip_url, format!("{DL}/scuttler-0.7.0.zip"));
+        assert_eq!(l.sums_url, format!("{DL}/SHA256SUMS"));
         // A release without the zip is not installable and not offered.
         let no_zip = serde_json::json!({"tag_name": "v0.7.0", "assets": [
-            {"name": "SHA256SUMS", "browser_download_url": "https://x/s"}]});
+            {"name": "SHA256SUMS", "browser_download_url": format!("{DL}/SHA256SUMS")}]});
         assert!(parse_latest(&no_zip).is_err());
+    }
+
+    #[test]
+    fn a_feed_pointing_off_github_is_not_offered() {
+        for bad in [
+            "https://example.com/scuttler-0.7.0.zip",
+            "http://github.com/mitchmalone/scuttler/releases/download/v0.7.0/scuttler-0.7.0.zip",
+        ] {
+            let body = serde_json::json!({"tag_name": "v0.7.0", "assets": [
+                {"name": "scuttler-0.7.0.zip", "browser_download_url": bad},
+                {"name": "SHA256SUMS", "browser_download_url": format!("{DL}/SHA256SUMS")}]});
+            assert!(parse_latest(&body).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn only_https_github_hosts_are_requested() {
+        // What the pipeline produces and where GitHub sends it.
+        for ok in [
+            RELEASES_LATEST,
+            "https://github.com/mitchmalone/scuttler/releases/download/v0.9.1/scuttler-0.9.1.zip",
+            "https://objects.githubusercontent.com/github-production-release-asset-2e65be/1/2?X-Amz-Signature=abc",
+            "https://release-assets.githubusercontent.com/github-production-release-asset/1/2?sp=r&sig=abc",
+            "https://GitHub.com/mitchmalone/scuttler/releases/download/v0.9.1/SHA256SUMS",
+            "https://github.com:443/mitchmalone/scuttler",
+        ] {
+            assert!(check_url(ok).is_ok(), "{ok}");
+        }
+        let refused = |url: &str| check_url(url).unwrap_err();
+        assert_eq!(
+            refused("http://github.com/a"),
+            UpdateError::UrlNotHttps("http://github.com/a".into())
+        );
+        assert!(matches!(
+            refused("file:///etc/passwd"),
+            UpdateError::UrlNotHttps(_)
+        ));
+        assert!(matches!(refused("not a url"), UpdateError::UrlInvalid(_)));
+        for host in [
+            "https://example.com/a",
+            "https://github.com.example.com/a",
+            "https://examplegithub.com/a",
+            "https://raw.githubusercontent.com/a",
+            "https://gist.github.com/a",
+            "https://github.com./a",
+            "https://127.0.0.1/a",
+        ] {
+            assert!(
+                matches!(refused(host), UpdateError::UrlHostNotAllowed(_)),
+                "{host}"
+            );
+        }
+        for odd in [
+            "https://github.com@example.com/a",
+            "https://user:pw@github.com/a",
+            "https://github.com:8443/a",
+        ] {
+            assert!(matches!(refused(odd), UpdateError::UrlNotPlain(_)), "{odd}");
+        }
+    }
+
+    #[test]
+    fn every_redirect_hop_is_checked() {
+        let from = check_url(&format!("{DL}/scuttler-0.9.1.zip")).unwrap();
+        let cdn = "https://release-assets.githubusercontent.com/asset/1?sig=abc";
+        assert_eq!(next_hop(&from, cdn).unwrap().as_str(), cdn);
+        // A relative Location stays on the host that answered.
+        assert_eq!(
+            next_hop(&from, "/other/path").unwrap().as_str(),
+            "https://github.com/other/path"
+        );
+        assert!(matches!(
+            next_hop(&from, "https://example.com/scuttler-0.9.1.zip"),
+            Err(UpdateError::UrlHostNotAllowed(_))
+        ));
+        assert!(matches!(
+            next_hop(&from, "//example.com/x"),
+            Err(UpdateError::UrlHostNotAllowed(_))
+        ));
+        assert!(matches!(
+            next_hop(&from, "http://objects.githubusercontent.com/x"),
+            Err(UpdateError::UrlNotHttps(_))
+        ));
     }
 
     #[test]
