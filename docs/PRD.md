@@ -56,7 +56,7 @@ History: v1 shipped 8 Aug 2026 as launcharr, and its definition of success was s
 
 13. **System commands** — sleep/sleep displays/lock/trash/dark mode/caffeinate etc., a
     static table like the settings panes
-14. **Secondary actions** — ⌥⏎ per row kind (reveal in Finder, copy URL, delete clip);
+14. **Secondary actions** — ⌥⏎ per row kind (reveal in Finder, copy URL, delete clip; configure, for a thing with a Settings page, since 30 Nov 2026);
     scripts may declare `altAction`
 15. **Browser bookmarks** — strictly opt-in (`indexBookmarks`, default off)
 16. **Emoji picker** — `:` prefix, copy on Enter
@@ -90,7 +90,7 @@ lookup (need network), Calendar (needs EventKit consent).
 - A global hotkey (default **⌥ Space**, configurable) toggles the panel from anywhere, including over full-screen apps.
 - The panel is a borderless, non-activating floating window, horizontally centered, vertically at roughly 30% of screen height, on the screen containing the mouse pointer (simple heuristic; revisit if annoying).
 - Summoning must not steal focus from the frontmost app in a way that can't be undone: **Esc** (or the hotkey again, or clicking outside) dismisses the panel and returns focus exactly where it was.
-- The panel opens with an empty prompt every time. No state is carried over from the previous invocation.
+- The panel opens with an empty prompt every time. No state is carried over from the previous invocation. Under the empty prompt sit the suggestions (§4.3); a Mac with no launch history shows the input line alone.
 
 ### 4.2 The prompt (visual identity)
 
@@ -99,13 +99,14 @@ The panel is a terminal prompt cosplay, not an Alfred knock-off:
 - Monospace type throughout (system SF Mono by default).
 - A prompt sigil at the left of the input — `❯` by default. Pirate flavor is welcome but subtle: think a `⚓︎`-style glyph option and flavor text in empty/error states ("nothing on the horizon"), not skull-and-crossbones wallpaper. Fun should never cost keystrokes or milliseconds.
 - One input line, then a flat results list below: icon (small), name, and a dimmed hint column (e.g. `app`, `settings`, or the app's path). No cards, no shadows-on-shadows, no preview pane.
-- The panel is compact: input line only when empty; grows to fit up to 8 results; never scrolls the screen — more matches than 8 means the query needs another keystroke, and the fuzzy ranking means the right answer should be near the top well before then.
+- The panel is compact: on an empty prompt, a header line and up to 7 suggestions (the input line alone until there is history); typing grows it to fit up to 8 results; never scrolls the screen — more matches than 8 means the query needs another keystroke, and the fuzzy ranking means the right answer should be near the top well before then.
 - Dark, terminal-like default palette. Light themes ship too (Solarized Light, Catppuccin Latte), and a light/dark pair can follow macOS, a schedule or a Focus (`docs/THEMES.md`).
 
 ### 4.3 Launch mode (default)
 
 - Typing filters apps and System Settings panes with fuzzy matching as of the first keystroke. Results update on every keystroke with no perceptible lag (budget in §7).
 - **↑/↓** (and **⌃P/⌃N** — terminal nerds) move the selection; **Enter** launches the selection and dismisses the panel; **⌘1–⌘8** launch by row.
+- **The empty prompt suggests** (DECISIONS 2026-11-30): before the first keystroke the list shows what has been launched lately, most used first, under one `# suggestions` header, with the first row selected, so summon then Enter reopens the usual thing. Apps, settings panes, links and scuttler's own actions qualify; system commands never do (a reflexive Enter must not sleep or lock the Mac). The first keystroke replaces the list with matches.
 - Launching an app that's already running brings it to front (standard `NSWorkspace` activation behavior).
 - System Settings panes appear as first-class results (e.g. typing `blue` surfaces "Bluetooth — settings") and open the pane directly via its deep link.
 
@@ -141,7 +142,7 @@ On first launch: register the default hotkey, build the app index, and show the 
 - Final score = fuzzy match score × frecency multiplier, so a weak textual match can't outrank an obviously better one, but ties and near-ties go to what you actually use.
 - Frecency = launch count decayed by recency (bucketed half-life decay à la Firefox/zoxide: launches within the last hour count full weight, this week ~half, this month ~quarter, older ~tenth). Exact constants are implementation detail; tune by feel.
 - Every launch records `(item, query, timestamp)` in SQLite. Storing the query enables a v1.x nicety (per-query learned bindings — "he types `st` and always picks Sublime Text") without a schema change.
-- Cold start (empty database) must still feel sensible: pure fuzzy order, empty-query panel shows nothing rather than a guess.
+- Cold start (empty database) must still feel sensible: pure fuzzy order, and the empty prompt suggests nothing rather than a guess. Suggestions are only ever things the user has launched.
 
 ### 5.4 Settings (minimal)
 
@@ -220,7 +221,7 @@ The differentiating bet — **scripts as first-class citizens** — shipped earl
 
 1. ~~⌥Space as the default~~ — held: three months of daily use and the first-launch setup's hotkey screen (which lets a Raycast user remap in the first minute) settled it, 1 Nov 2026.
 2. ~~Reuse-current-session variant~~ — shipped as `bangNewWindow` (default new window).
-3. Empty-query panel: strictly blank (current spec) or show top-3 frecent apps after the database warms up?
+3. ~~Empty-query panel: blank or frecent apps~~ — suggestions, 30 Nov 2026 (§4.3, DECISIONS).
 4. ~~Repo conventions~~ — settled 8 Aug 2026: pnpm, Lefthook, Vitest, ESLint 9, clippy (see `docs/DECISIONS.md`).
 
 ---

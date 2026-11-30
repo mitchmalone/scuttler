@@ -18,6 +18,7 @@ import {
   quicklinkRows,
   quicklinkWords,
   scriptRows,
+  sectionCount,
 } from '@scuttler/core/rows'
 import type {
   Clip,
@@ -613,7 +614,8 @@ export default function App() {
       : parsed.mode === 'bang'
         ? 1
         : rows.length > 0
-          ? rows.length
+          ? // A section header (the empty prompt's suggestions) is a row tall.
+            rows.length + sectionCount(rows)
           : raw
             ? 1
             : 0
@@ -677,6 +679,10 @@ export default function App() {
           setPanelMode(enter.panel)
           setRaw('')
           setSelected(0)
+          break
+        case 'configure':
+          invoke('open_settings', { tab: enter.page }).catch(console.error)
+          invoke('hide_panel').catch(console.error)
           break
         case 'awake-arm':
           // The grammar's defaults: screen sleeps, no drives, 20% floor —

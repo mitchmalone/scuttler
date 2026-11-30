@@ -19,6 +19,9 @@ const KEYWORD_FACTOR = 0.8
 
 export const MAX_RESULTS = 8
 
+/** The empty prompt's list: one short of the results, so its header fits the 8 rows. */
+export const MAX_SUGGESTIONS = MAX_RESULTS - 1
+
 /**
  * Frecency multiplier: final = fuzzy × multiplier. The signal is launches in the past
  * 5 days (frecency.rs), and the multiplier is bounded to [1, 2) — enough for a few days
@@ -51,7 +54,7 @@ export function rank(
   items: IndexItem[],
   frecency: FrecencyMap,
 ): ScoredItem[] {
-  // Empty query shows nothing rather than a guess (PRD §5.3 cold start).
+  // Nothing to match: the empty prompt's list is `suggest`, not a ranking.
   if (query.length === 0) return []
 
   const scored: ScoredItem[] = []
@@ -95,4 +98,28 @@ export function rank(
   })
 
   return scored.slice(0, MAX_RESULTS)
+}
+
+/**
+ * The empty prompt's suggestions (DECISIONS 2026-11-30): what has been launched, most
+ * used first — the frecency signal is launches in the past 5 days plus a residual for
+ * older ones (frecency.rs), so this is "what you have been opening lately". Only items
+ * with history appear: a cold database suggests nothing rather than guessing (PRD §5.3).
+ * System commands never appear, however often they run: the first row is selected on
+ * summon, and a reflexive Enter must not sleep, lock or empty the trash.
+ */
+export function suggest(
+  items: IndexItem[],
+  frecency: FrecencyMap,
+  limit: number = MAX_SUGGESTIONS,
+): IndexItem[] {
+  return items
+    .filter((item) => item.kind !== 'command' && (frecency[item.id] ?? 0) > 0)
+    .sort((a, b) => {
+      const fa = frecency[a.id] ?? 0
+      const fb = frecency[b.id] ?? 0
+      if (fb !== fa) return fb - fa
+      return a.name.localeCompare(b.name)
+    })
+    .slice(0, limit)
 }

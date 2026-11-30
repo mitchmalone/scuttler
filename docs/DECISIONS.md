@@ -204,6 +204,46 @@
 - **Rejected.** Animating `background-position` for done's stripes or a border colour
   for working: both repaint the tile every frame.
 
+### 2026-11-30 · The empty prompt suggests what you have been launching
+
+- **Context.** Summon showed the input line and nothing else (PRD §4.2, §5.3; open
+  question 3 since v1). Mitch, with Raycast's root view as the reference: larger, shows
+  suggestions, most recent apps, Enter launches the thing; and an unfinished line, "if
+  the thing has configuration, we".
+- **Decision.** On an empty query `launchRows` returns suggestions: indexed items with
+  launch history, most used first (`suggest`, `packages/core/ranking.ts`), up to 7,
+  under one `# suggestions` header. The header is a row tall, so the panel stays inside
+  the 8-row footprint and the window height stays whole rows. The first row is selected
+  as on any list, so summon then Enter launches it; ⌘1–7, ⌥⏎ and the mouse work as on
+  matches. The first keystroke replaces the list. No history, no list: the cold-start
+  rule (suggest nothing rather than guess) holds.
+- **The signal is the frecency map the panel already holds** (launch count in the past 5
+  days plus a residual, `frecency.rs`): fetched at mount and on every `panel-shown`, so
+  the rows render from memory on summon. No new command, no new storage, no new round
+  trip; the resize on show is the one that already ran. "Most recent" is therefore
+  "most launched lately", not strict last-launched order: that needs timestamps the
+  snapshot does not carry.
+- **System commands are never suggested**, however often they run: the first row is one
+  reflexive Enter from firing, and that Enter must not sleep, lock or empty the trash.
+  Apps, settings panes, links and scuttler's own actions qualify. Panels, plugins,
+  widgets and scripts do not appear yet: they open without `execute`, so they have no
+  launch history to rank by.
+- **Configuration.** A row whose item has a page in scuttler's Settings gets ⌥⏎
+  "configure" (`RowEnter` `configure` → the existing `open_settings { tab }`), shown in
+  the hint column while ⌥ is held like every secondary action: the theme switcher,
+  next wallpaper and colour picker actions, and the Theme, Agents, Plugins and
+  AeroSpace panel rows. It applies to matched rows as well as suggested ones. Plugin
+  panels and scripts get nothing: there is no per-plugin or per-script settings page to
+  open, and a guess at the Plugins page would be a label that lies.
+- **Shared, not copied.** `Row.section` and the header line live in `packages/core` and
+  the kit `Launcher`, so the site demo shows the same empty state from its seeded
+  frecency (invariant 10).
+- **Rejected.** A new `get_recent` command or a `last_ts` field for strict recency
+  (IPC and a type change for a first cut; revisit if the order feels wrong). An action
+  bar at the foot as Raycast has: a ninth row, and ⌥ already reveals the secondary
+  action. Favourites or pinning: new storage. Seeding the list with popular apps on a
+  cold database: a guess.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app

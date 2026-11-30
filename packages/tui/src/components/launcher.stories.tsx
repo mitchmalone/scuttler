@@ -42,6 +42,13 @@ const INDEX: IndexItem[] = [
   },
 ]
 const FRECENCY = { '/Applications/Ghostty.app': 9 }
+const SUGGESTED = {
+  '/Applications/Ghostty.app': 9,
+  '/Applications/Visual Studio Code.app': 6,
+  '/Applications/Safari.app': 4,
+  '/Applications/Slack.app': 2,
+  'settings:com.apple.Network-Settings.extension': 1,
+}
 const FALLBACK = 'https://www.google.com/search?q={query}'
 
 const CLIPS: Clip[] = [
@@ -125,11 +132,18 @@ function prompt({
 
 export const launcherStories = defineStories('Launcher prompt', [
   {
-    name: 'empty prompt (first-run summon)',
+    name: 'empty prompt, no history (first-run summon)',
     notes:
-      'What ⌥Space shows on an empty prompt, and what first run summons once: the placeholder is the only hint.',
+      'What ⌥Space shows before anything has been launched, and what first run summons once: the placeholder is the only hint.',
     keys: 'type search · ! bang · ? ask · : emoji · esc dismiss',
     render: () => prompt({}),
+  },
+  {
+    name: 'empty prompt — suggestions',
+    notes:
+      'What ⌥Space shows once there is history: launchRows on an empty query lists what has been launched lately under one header, first row selected.',
+    keys: '⏎ launch · ↑↓ select · ⌘1-7 jump · ⌥⏎ secondary · type search',
+    render: () => prompt({ rows: launchRows('', INDEX, SUGGESTED, FALLBACK) }),
   },
   {
     name: 'app results with match highlighting',
