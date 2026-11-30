@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "loupe",
+  "description": "The colour loupe: capture the pixels under it and report the pick.",
+  "windows": ["loupe"],
+  "permissions": ["core:default", "window-loupe"]
+}

@@ -44,6 +44,7 @@ mod localauth;
 mod logbook;
 mod login_item;
 mod loupe;
+mod open_target;
 mod panel;
 mod permissions;
 mod plugins;
@@ -61,6 +62,8 @@ mod setup;
 mod shortcut;
 mod sleep_override;
 mod sudoers;
+#[cfg(test)]
+mod surface_tests;
 mod sysread;
 mod system_commands;
 mod terminal;
@@ -189,6 +192,7 @@ pub fn run() {
             commands::reveal_item,
             commands::delete_clip,
             commands::write_config,
+            commands::panel_write_config,
             commands::open_settings,
             commands::open_panel,
             commands::list_screenshots,

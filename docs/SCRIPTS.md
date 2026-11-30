@@ -48,7 +48,10 @@ Called on every keystroke (debounced ~120ms). Print results to stdout and exit 0
 - `altAction` (optional, same shape as `action`) runs on ⌥⏎ instead.
 - `action` decides what Enter does:
   - `{"type": "copy", "value": "…"}` — put text on the clipboard
-  - `{"type": "open", "value": "…"}` — `open` a URL, file, or app
+  - `{"type": "open", "value": "…"}` — `open` an `http(s)` URL, or a file or folder by
+    absolute path (`~/` works). Nothing that runs: no app, no executable or `.command`
+    file, no other URL scheme. A refused value says so in the panel and in
+    `~/Library/Logs/scuttler.log`. To launch something, do it in the script.
   - `{"type": "settings", "value": "widgets"}` — open scuttler's Settings at that page
     (`widgets`, `bar`, `theme`, … — the ids in the sidebar)
   - `{"type": "none"}` (default) — informational row, Enter dismisses only

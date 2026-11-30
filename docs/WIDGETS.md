@@ -38,10 +38,18 @@ if (process.argv[2] === 'manifest') {
 }
 ```
 
-**Widgets are data, never code.** A widget prints JSON; scuttler renders it with one
-generic cell and card, in the theme, on every display. Nothing a widget says can put
-markup or script in the bar — which is also why the same widget renders identically on
-www.scuttler.app's demo.
+**A widget's output is data, never code.** A widget prints JSON; scuttler renders it
+with one generic cell and card, in the theme, on every display. Nothing a widget says
+can put markup or script in the bar — which is also why the same widget renders
+identically on www.scuttler.app's demo. The bar enforces it twice (DECISIONS
+2026-11-30): its window refuses inline script, remote script and any network request,
+and it can call no command that changes a setting. An `open` action, whose value is
+often built from what a server sent, takes an `http(s)` URL or a file or folder and
+nothing that runs: no app, no executable, no other URL scheme.
+
+**The widget file itself is a program.** Each tick runs it under your account with
+your files and your network, like any script you run. scuttler does not sandbox it.
+Read what you install; a widget from a URL is a download you chose to execute.
 
 ## The contract
 

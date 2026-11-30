@@ -1,0 +1,48 @@
+{
+  "permission": [
+    {
+      "identifier": "window-settings",
+      "description": "The settings window: the only window that writes the whole config, installs or removes anything, stores secrets or runs setup. It loads no plugin code.",
+      "commands": {
+        "allow": [
+          "appearance_inputs",
+          "bar_snapshot",
+          "desktop_adopt",
+          "desktop_apply",
+          "desktop_corner_radius",
+          "desktop_install",
+          "desktop_status",
+          "desktop_toml",
+          "hooks_install",
+          "hooks_status",
+          "open_path",
+          "open_url",
+          "plugin_install",
+          "plugin_permission_fix",
+          "plugin_remove",
+          "plugin_restart",
+          "plugins_list",
+          "read_config",
+          "screenshot_thumb",
+          "setup_run",
+          "theme_apply",
+          "theme_current",
+          "theme_install",
+          "theme_remove",
+          "theme_update",
+          "theme_user_list",
+          "wallpaper_pick",
+          "widget_auth",
+          "widget_auth_cancel",
+          "widget_install",
+          "widget_remove",
+          "widget_secret_keys",
+          "widget_secret_set",
+          "widget_tick",
+          "write_config"
+        ],
+        "deny": []
+      }
+    }
+  ]
+}
