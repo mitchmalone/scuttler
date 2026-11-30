@@ -13,14 +13,17 @@
 
 ## Performance receipts
 
-| Metric                         | Budget   | This release |
-| ------------------------------ | -------- | ------------ |
-| Hotkey → panel visible         | < 100 ms | _ ms         |
-| Cold start → hotkey registered | < 1 s    | _ ms         |
-| Idle memory (the receipt)      | < 120 MB | _ MB         |
+| Metric                              | Budget   | This release     |
+| ----------------------------------- | -------- | ---------------- |
+| Hotkey → panel visible              | < 100 ms | _ ms             |
+| Cold start → hotkey registered      | < 1 s    | _ ms             |
+| Idle memory (the receipt)           | < 120 MB | _ MB             |
+| Unmapped after a day                | < 10 MB  | _ MB             |
+| Helper share of the daily footprint | ≤ app    | _ MB vs _ MB app |
 
 Receipt: `scripts/mem.sh --receipt` on this build, <Mac>, reference config (bar on, agents
 monitor off, no plugin services, Desktop rung off, one display), a minute after launch.
+Unmapped: `scripts/mem.sh --webkit` on an instance up at least a day (owned but unmapped).
 Daily footprint (unbudgeted, trend): _ MB app, _ MB with helpers, after _ h on <Mac>.
 
 ## Install
