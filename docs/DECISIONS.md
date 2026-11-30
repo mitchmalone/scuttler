@@ -182,6 +182,28 @@
   checklist reads the latest `audit` job. Third-party wrapper actions for gitleaks and
   cargo-audit: each is another mutable dependency in CI for what one pinned binary does.
 
+### 2026-11-30 · Agents: session tiles move by state, in CSS, without illustration
+
+- **Context.** The Notion card "Agent animations on session tiles". The session card
+  (2026-11-27) shipped still after its illustration round was turned down ("let's go
+  in without illustration for now", animations later). This is the later: motion from
+  the tiles' existing treatments, no new artwork, no emoji.
+- **Decision.** `tileMotion(state)` (format.ts, tested) maps the wire state to a motion
+  class: `working` sweeps a faint accent band across the tile every 2.8 s;
+  `attention` dips its warn fill toward the ground and back in step with the glyph's
+  1.6 s breathe; `done` (unread) settles its check in once (0.42 s) and is then still;
+  `read`, `idle` and unknown states do not move. The state glyphs keep their own spin
+  and breathe. Each loop is a pseudo-element on its own layer (`will-change`)
+  animating transform or opacity only, in a tile with `contain: paint`, so the
+  compositor runs it and nothing repaints per frame (the bar's 2026-11-05 fix, see
+  bar.css). Reduce Motion removes the layers and the settle.
+- **Cost.** The card exists only while its box is hovered, so with the card closed, or
+  open on quiet agents, nothing loops. The card renders in the bar window and the site
+  demo, never the launcher, so the keystroke path is untouched. No new command, field
+  or illustration.
+- **Rejected.** Animating `background-position` for done's stripes or a border colour
+  for working: both repaint the tile every frame.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app
