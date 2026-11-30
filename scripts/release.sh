@@ -67,6 +67,19 @@ git -C "$ROOT" ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2
 if [[ "$DRY" == 0 ]] && grep -qE '\| _ (ms|MB)' "$NOTES"; then
   die "release notes still contain placeholder perf numbers"
 fi
+# The memory checks (RELEASING.md "Memory checks"): the receipt is a ceiling, and the
+# uptime and helper-share rows must be in the notes, read on a day-old instance.
+if [[ "$DRY" == 0 ]]; then
+  receipt=$(grep -E '^\| Idle memory \(the receipt\)' "$NOTES" | awk -F'|' '{print $4}' \
+    | grep -oE '[0-9]+(\.[0-9]+)?' | head -1 || true)
+  [[ -n "$receipt" ]] || die "release notes have no receipt row (Idle memory (the receipt))"
+  awk -v r="$receipt" 'BEGIN { exit !(r < 120) }' \
+    || die "receipt is $receipt MB: over the 120 MB ceiling fails the release"
+  grep -qE '^\| Unmapped after a day' "$NOTES" \
+    || die "release notes have no uptime row (Unmapped after a day: scripts/mem.sh --webkit)"
+  grep -qE '^\| Helper share' "$NOTES" \
+    || die "release notes have no helper-share row (Helper share of the daily footprint)"
+fi
 if [[ "$SIGNED" == 1 ]]; then
   # NB: never `cmd | grep -q` under pipefail — grep's early exit SIGPIPEs the writer
   # and fails the pipeline. Capture first, grep the variable.

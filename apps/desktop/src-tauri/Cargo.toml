@@ -42,6 +42,7 @@ objc2-app-kit = { version = "0.3", features = [
   "NSImageRep",
   "NSBitmapImageRep",
   "NSGraphics",
+  "NSGraphicsContext",
   "NSPasteboard",
   "NSScreen",
   "NSColor",

@@ -28,7 +28,8 @@ is the point where each one is fixed, or knowingly shipped with a line in the no
 ### Local half (`scripts/release.sh`) — every step fail-fast, nothing optional
 
 1. **Preflight** — tools present; repo clean and on `main`; `gh` authed; repo public; tag
-   free locally **and** on origin; notes file exists with real perf numbers; Developer ID +
+   free locally **and** on origin; notes file exists with real perf numbers, the receipt
+   under 120 MB and both memory-check rows present (below); Developer ID +
    notary profile in the keychain (unless `--unsigned`); the terminal may control Finder
    (the dmg layout drives it over AppleScript; JOURNAL 2026-10-20).
 2. **Gates** — `pnpm verify` (typecheck, lint, format, Vitest, `cargo test`, clippy
@@ -52,6 +53,22 @@ is the point where each one is fixed, or knowingly shipped with a line in the no
 8. **GitHub Release** — `gh release create` uploads artifacts + checksums + notes and mints
    the tag remotely, so the fan-out workflow fires with the release already published (no
    race).
+
+### Memory checks (the notes' perf receipts, enforced by preflight)
+
+Read before writing the notes; each is a row in the "Performance receipts" table, and a
+failed check stops the release until it is fixed or the notes say why it ships anyway.
+
+- **The receipt** — `scripts/mem.sh --receipt` on the release build under the reference
+  config (bar on, agents monitor off, no plugin services, Desktop rung off, one display),
+  a minute after launch. **Over 120 MB fails the release**; preflight refuses it.
+- **Uptime growth** — `scripts/mem.sh --webkit` on an instance up at least a day: the
+  app's "owned but unmapped" footprint (shared buffers the bar's WebContent no longer
+  maps; 4 GB after 20 h on 2026-11-05, JOURNAL). Single-digit MB passes; anything more
+  means the leak is back, and finding it is the release's work.
+- **Helper share** — the daily footprint's helpers line (plugin services and Bun) against
+  the app's own. When the helpers pass the app, lazy-loading plugin services and showing
+  each service's Bun cost in Settings stop being optional and become the next release.
 
 ### CI half (`.github/workflows/release.yml`, on tag `v*`)
 

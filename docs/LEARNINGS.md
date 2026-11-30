@@ -6,9 +6,12 @@ Dates in parentheses name the original log entry. Code comments that cite `JOURN
 
 ## macOS / AppKit / TCC
 
-- Bulk `NSWorkspace.iconForFile` + rasterization leaks ~20–30MB/icon that autoreleasepool and
-  `recache()` cannot release — icon extraction MUST run in the `--extract-icons` subprocess
-  (2026-08-08).
+- Never ask an `NSWorkspace.iconForFile` image for `TIFFRepresentation`: it rasterizes every
+  representation (up to 1024 px @2x) into the shared icon cache, ~24 MB/icon that
+  autoreleasepool and `recache()` cannot release (3.5 GB for 145 apps). Draw it into a
+  bitmap context at the size you need instead: 40 MB peak, 1 s for the same pass. Extraction
+  still runs in the `--extract-icons` subprocess so AppKit's caches die with it (2026-08-08,
+  2026-11-30).
 - `open Foo.app` re-activates a running instance; always `pkill` before relaunching a rebuild.
 - TCC judges a child process by the **responsible app's** Info.plist. A helper spawned from
   scuttler.app that touches a privacy-gated API (Bluetooth, camera, …) needs the matching
