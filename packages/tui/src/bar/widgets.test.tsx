@@ -189,6 +189,55 @@ describe('BarWidgetCard', () => {
     expect(html).toContain('3.5 TB free')
   })
 
+  it('opens a one-section card straight on its label, no empty headers', () => {
+    // Nothing downloading and an empty calendar: only Recently added has rows.
+    const quiet: BarWidget = {
+      ...uptime,
+      view: {
+        card: {
+          title: 'Media stack',
+          subtitle: 'all good',
+          rows: [],
+          sections: [
+            { title: 'In flight', rows: [] },
+            {
+              title: 'Recently added',
+              rows: [
+                {
+                  dot: 'ok',
+                  text: 'Shang-Chi and the Legend of the Ten Rings (2021)',
+                  hint: '2h',
+                  badge: { text: '4K DV', tone: 'accent' },
+                },
+              ],
+            },
+            { title: 'Coming up', rows: [] },
+          ],
+          footer: { left: '5 movies · 2 shows', right: '2.9 TB free' },
+        },
+      },
+    }
+    const html = renderToStaticMarkup(
+      <BarWidgetCard widget={quiet} now={now} />,
+    )
+    expect(html.match(/bar-widget-section-title/g)?.length).toBe(1)
+    expect(html.match(/class="bar-widget-section"/g)?.length).toBe(1)
+    expect(html).not.toContain('In flight')
+    expect(html).not.toContain('Coming up')
+    // No issue list and no health line: the section is the head's next
+    // sibling, which the CSS keys its tighter top margin on.
+    expect(html).not.toContain('bar-widget-health')
+    expect(html.match(/class="bar-widget-rows"/g)?.length).toBe(1)
+    const head = html.indexOf('class="bar-widget-head"')
+    const section = html.indexOf('class="bar-widget-section"')
+    expect(head).toBeGreaterThan(-1)
+    expect(html.slice(head, section)).not.toContain('bar-widget-rows')
+    expect(html.slice(head, section)).toMatch(/<\/div><\/div><\/div><div $/)
+    // The full title reaches the DOM; the card's width and the row's
+    // ellipsis decide what shows, not a cut in the markup.
+    expect(html).toContain('Shang-Chi and the Legend of the Ten Rings (2021)')
+  })
+
   it('shows a waiting hint before the first tick', () => {
     const fresh = { ...uptime, view: null, lastOk: null, updatedAt: null }
     const html = renderToStaticMarkup(
