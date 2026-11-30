@@ -47,8 +47,9 @@ pub fn annotate_cached(items: &mut [IndexItem], icon_dir: &Path) {
 
 /// Extract any missing icons, then re-annotate state and notify. The actual extraction runs
 /// in a throwaway child process (`scuttler --extract-icons <dir>`): AppKit's icon machinery
-/// retains ~30MB of rasterized data per icon and no amount of autoreleasepool/recache gives
-/// it back — exiting the process is the only reliable release (see JOURNAL 2026-08-08).
+/// keeps whatever it rasterizes in a shared cache that nothing in-process gives back, so the
+/// app's own footprint never carries it. `native_icon_png` keeps that cache small (one
+/// 128 px rendition per icon); exiting the child drops it (LEARNINGS, 2026-11-30).
 pub fn extract_missing(app: AppHandle) {
     std::thread::spawn(move || {
         let state = app.state::<crate::AppState>();
@@ -105,53 +106,72 @@ pub fn extract_cli(icon_dir: &Path) {
     }
 }
 
-const ICON_SIZE: u32 = 128;
+const ICON_SIZE: isize = 128;
 
-/// NSWorkspace icon → downscaled PNG on disk. Returns false (and stays quiet) on any
+/// NSWorkspace icon -> 128px PNG on disk. Returns false (and stays quiet) on any
 /// failure — a missing icon is cosmetic.
 fn extract_icon(app_path: &str, dest: &Path) -> bool {
-    let Some(png) = native_icon_png(app_path) else {
-        return false;
-    };
-    // AppKit hands back the full-size raster (often 1024²); downscale before caching so the
-    // cache stays ~10KB/app and the results list never touches megapixel images.
-    let Ok(decoded) = image::load_from_memory(&png) else {
-        return false;
-    };
-    let small = decoded.thumbnail(ICON_SIZE, ICON_SIZE);
-    small
-        .save_with_format(dest, image::ImageFormat::Png)
-        .is_ok()
+    native_icon_png(app_path).is_some_and(|png| fs::write(dest, png).is_ok())
 }
 
-/// Rasterize the app's icon via NSWorkspace, returning PNG bytes at native resolution.
+/// Render the app's icon straight into a 128px bitmap and return it as PNG bytes.
+///
+/// Why drawing and not `TIFFRepresentation`: the icon NSWorkspace hands back is a lazy,
+/// resolution-independent image, and asking it for a TIFF makes it rasterize *every*
+/// representation it carries (16 px to 1024 px @2x) and keep those rasters in its shared
+/// icon cache, which neither an autorelease pool nor `recache()` empties. That was about
+/// 24 MB per app and 3.5 GB peak for one pass over 145 apps (2026-11-30). Drawing into a
+/// 128 px context asks for one small rendition (64 KB of pixels), so there is nothing big
+/// to cache and no full-size PNG to decode and downscale afterwards.
 fn native_icon_png(app_path: &str) -> Option<Vec<u8>> {
-    use objc2_app_kit::{NSBitmapImageFileType, NSBitmapImageRep, NSWorkspace};
-    use objc2_foundation::NSString;
+    use objc2::AllocAnyThread;
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSCompositingOperation, NSDeviceRGBColorSpace,
+        NSGraphicsContext, NSWorkspace,
+    };
+    use objc2_foundation::{NSDictionary, NSPoint, NSRect, NSSize, NSString};
 
-    // The pool is load-bearing: without it, hundreds of autoreleased NSImages/TIFF buffers
-    // pile up on this background thread and RSS climbs into the gigabytes.
+    // One pool per icon, so the image, the context and the PNG data go as each icon ends.
     objc2::rc::autoreleasepool(|_| {
-        // SAFETY: NSWorkspace.iconForFile and NSImage reps are read-only AppKit calls that
-        // are safe off the main thread in practice (this is how every launcher does it).
-        // All objc2 calls below are memory-safe wrappers; the unsafe blocks are FFI-required.
-        unsafe {
-            let workspace = NSWorkspace::sharedWorkspace();
-            let image = workspace.iconForFile(&NSString::from_str(app_path));
-            // TIFFRepresentation rasterizes whatever reps the icon carries (modern icons
-            // often have no NSBitmapImageRep of their own).
-            let tiff = image.TIFFRepresentation();
-            // NSWorkspace keeps every icon NSImage in its shared cache; recache() drops the
-            // rasterized bitmap data we just forced into it, or RSS grows ~20MB per icon.
-            image.recache();
-            let tiff = tiff?;
-            let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
-            let data = bitmap.representationUsingType_properties(
-                NSBitmapImageFileType::PNG,
-                &objc2_foundation::NSDictionary::new(),
-            )?;
-            Some(data.to_vec())
-        }
+        let image = NSWorkspace::sharedWorkspace().iconForFile(&NSString::from_str(app_path));
+        // SAFETY: a null planes pointer asks AppKit to allocate and own the pixel buffer;
+        // the rest describes a valid meshed 8-bit RGBA layout (4 samples with alpha, row
+        // and pixel strides 0 so AppKit computes them). NSDeviceRGBColorSpace is an
+        // immutable AppKit constant, only read here.
+        let rep = unsafe {
+            NSBitmapImageRep::initWithBitmapDataPlanes_pixelsWide_pixelsHigh_bitsPerSample_samplesPerPixel_hasAlpha_isPlanar_colorSpaceName_bytesPerRow_bitsPerPixel(
+                NSBitmapImageRep::alloc(),
+                std::ptr::null_mut(),
+                ICON_SIZE,
+                ICON_SIZE,
+                8,
+                4,
+                true,
+                false,
+                NSDeviceRGBColorSpace,
+                0,
+                0,
+            )
+        }?;
+        let ctx = NSGraphicsContext::graphicsContextWithBitmapImageRep(&rep)?;
+        let side = ICON_SIZE as f64;
+        let rect = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(side, side));
+        NSGraphicsContext::saveGraphicsState_class();
+        NSGraphicsContext::setCurrentContext(Some(&ctx));
+        // A zero source rect means the whole image.
+        image.drawInRect_fromRect_operation_fraction(
+            rect,
+            NSRect::ZERO,
+            NSCompositingOperation::SourceOver,
+            1.0,
+        );
+        ctx.flushGraphics();
+        NSGraphicsContext::restoreGraphicsState_class();
+        // SAFETY: an empty NSDictionary is a valid properties argument (no options).
+        let data = unsafe {
+            rep.representationUsingType_properties(NSBitmapImageFileType::PNG, &NSDictionary::new())
+        }?;
+        Some(data.to_vec())
     })
 }
 
@@ -186,12 +206,13 @@ mod tests {
         eprintln!("native png x{n}: RSS {before:.0} MB -> {:.0} MB", rss_mb());
     }
 
-    /// Diagnostic (run with --ignored): documents WHY extraction runs in a subprocess.
-    /// In-process bulk extraction leaks ~20–30MB per icon inside AppKit (autoreleasepool
-    /// and NSImage.recache() both don't help). Expect multi-GB RSS here — that's the point.
+    /// Diagnostic (run with --ignored): RSS of a whole in-process pass. With the
+    /// TIFFRepresentation path this read multi-GB (about 24 MB an icon); drawing at
+    /// 128 px keeps it in the tens of MB. A jump back up means a full-size rasterization
+    /// crept back in.
     #[test]
     #[ignore]
-    fn bulk_extraction_in_process_leaks_by_design_of_appkit() {
+    fn bulk_extraction_in_process_rss() {
         let dir = std::env::temp_dir().join("scuttler-icon-bulk");
         let _ = fs::create_dir_all(&dir);
         let apps = crate::indexer::scan(&[], false);
@@ -218,5 +239,7 @@ mod tests {
         assert!(extract_icon("/System/Applications/Calculator.app", &dest));
         let bytes = fs::read(&dest).unwrap();
         assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
+        // IHDR width and height: rendered at the cache size, never the full raster.
+        assert_eq!(&bytes[16..24], &[0, 0, 0, 128, 0, 0, 0, 128]);
     }
 }
