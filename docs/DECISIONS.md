@@ -157,6 +157,31 @@
   shape for no gain, since widget and plugin ids already share `config.widgets`.
   Copying the configure screen into the Plugins page: two screens to keep alike.
 
+### 2026-11-30 · CI: actions pinned by SHA, secrets scanned blocking, audits informative
+
+- **Context.** Readiness review section 4 (release pipeline): actions on mutable tags in
+  the job holding `HOMEBREW_TAP_TOKEN`, repo variables interpolated into `run:`,
+  `install.sh` running Homebrew's installer from `HEAD` with no `main()`, and no gitleaks
+  or audit step in CI (hooks only). 0.9.1 ships on this pipeline, so nothing may change
+  what a run does.
+- **Decision.** Every third-party action in `release.yml` and `verify.yml` is pinned to
+  the commit its major tag pointed at that day, with a `# vX.Y.Z` comment Dependabot
+  keeps current; `dtolnay/rust-toolchain` has no version tags, so it is pinned to its
+  `stable` branch head (`# stable`, toolchain still floats via the input's default) and
+  is refreshed by hand. `vars.*` and PR SHAs reach scripts through `env:` only.
+  `install.sh` runs from a `main()` called on its last line, and fetches Homebrew's
+  installer at a fixed commit; refresh that commit when Homebrew changes what a fresh
+  install needs, or at a release that touches the installer. CI gains a `gitleaks` job
+  (whole history, pinned binary checked by sha256), which **blocks**: a leak is never
+  someone else's PR's problem. It gains an `audit` job (`pnpm audit --prod`,
+  `cargo audit` on the app's `Cargo.lock`, pinned binary checked by sha256) that is
+  **informative**: findings become a warning annotation on a green run.
+- **Rejected.** Failing the check on an advisory: a new advisory lands on every open PR
+  at once regardless of what it touched, and blocks them until an upstream fix exists.
+  Dependabot alerts and its update PRs are where an advisory is acted on; the release
+  checklist reads the latest `audit` job. Third-party wrapper actions for gitleaks and
+  cargo-audit: each is another mutable dependency in CI for what one pinned binary does.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app

@@ -21,6 +21,10 @@ scripts/release.sh 0.4.0 --dry-run
 scripts/release.sh 0.4.0          # or --unsigned while the cert is pending
 ```
 
+Before step 3, read the latest `audit` job in `verify.yml` on `main`. Advisories there are
+warning annotations on a green run, never a failure (DECISIONS 2026-11-30), so a release
+is the point where each one is fixed, or knowingly shipped with a line in the notes.
+
 ### Local half (`scripts/release.sh`) — every step fail-fast, nothing optional
 
 1. **Preflight** — tools present; repo clean and on `main`; `gh` authed; repo public; tag
@@ -65,7 +69,8 @@ scripts/release.sh 0.4.0          # or --unsigned while the cert is pending
   `secrets.MMCOM_DEPLOY_HOOK`.
 
 Each fan-out job no-ops with a `::notice` when its variable/secret isn't configured —
-honest skips, never silent failures. The website needs no fan-out job: Vercel deploys
+honest skips, never silent failures. Actions are pinned by commit SHA and repo variables
+reach scripts only through `env:` (DECISIONS 2026-11-30). The website needs no fan-out job: Vercel deploys
 `apps/www` on the release commit's push to main.
 
 Post-release (human): watch the fan-out run (`gh run watch`), update the backlog;
