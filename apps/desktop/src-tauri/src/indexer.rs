@@ -45,6 +45,52 @@ pub struct IndexItem {
     pub browser: Option<String>,
 }
 
+/// What launching an item does, decided without touching the OS. Both the launcher's
+/// Enter (`commands::execute`) and a custom shortcut (`commands::launch_by_name`) go
+/// through this, so a hotkey on a row does exactly what Enter on it does.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Launch<'a> {
+    /// `open` the bundle path, deep link or URL; links may name a browser (`open -a`).
+    Open {
+        target: &'a str,
+        browser: Option<&'a str>,
+    },
+    /// A system command by slug (`system_commands.rs`).
+    Command(&'a str),
+    /// A built-in `scuttler — …` action by name (`scuttler:<action>`).
+    Scuttler(&'a str),
+}
+
+impl IndexItem {
+    pub fn launch(&self) -> Launch<'_> {
+        match self.kind {
+            ItemKind::Command => Launch::Command(self.id.trim_start_matches("cmd:")),
+            ItemKind::Scuttler => Launch::Scuttler(self.id.trim_start_matches("scuttler:")),
+            ItemKind::Link => Launch::Open {
+                target: &self.path,
+                browser: self.browser.as_deref(),
+            },
+            ItemKind::App | ItemKind::Settings => Launch::Open {
+                target: &self.path,
+                browser: None,
+            },
+        }
+    }
+}
+
+/// The custom-shortcut lookup: exact case-insensitive name match first, then prefix.
+pub fn find_by_name<'a>(index: &'a [IndexItem], name: &str) -> Option<&'a IndexItem> {
+    let needle = name.to_lowercase();
+    index
+        .iter()
+        .find(|i| i.name.to_lowercase() == needle)
+        .or_else(|| {
+            index
+                .iter()
+                .find(|i| i.name.to_lowercase().starts_with(&needle))
+        })
+}
+
 const APP_DIRS: &[&str] = &[
     "/Applications",
     "/Applications/Utilities",
@@ -417,5 +463,99 @@ mod tests {
         ids.sort();
         ids.dedup();
         assert_eq!(before, ids.len());
+    }
+
+    fn item(id: &str, name: &str, kind: ItemKind, path: &str, browser: Option<&str>) -> IndexItem {
+        IndexItem {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            path: path.into(),
+            hint: String::new(),
+            icon: None,
+            aliases: Vec::new(),
+            keywords: Vec::new(),
+            browser: browser.map(String::from),
+        }
+    }
+
+    #[test]
+    fn a_builtin_row_launches_its_action_not_its_empty_path() {
+        let row = item(
+            "scuttler:settings",
+            "scuttler — Settings",
+            ItemKind::Scuttler,
+            "",
+            None,
+        );
+        assert_eq!(row.launch(), Launch::Scuttler("settings"));
+        let cmd = item(
+            "cmd:sleep-displays",
+            "Sleep Displays",
+            ItemKind::Command,
+            "",
+            None,
+        );
+        assert_eq!(cmd.launch(), Launch::Command("sleep-displays"));
+    }
+
+    #[test]
+    fn a_link_launches_in_its_browser() {
+        let link = item(
+            "link:https://x.test",
+            "X",
+            ItemKind::Link,
+            "https://x.test",
+            Some("Firefox"),
+        );
+        assert_eq!(
+            link.launch(),
+            Launch::Open {
+                target: "https://x.test",
+                browser: Some("Firefox"),
+            }
+        );
+        let app = item(
+            "/Applications/Foo.app",
+            "Foo",
+            ItemKind::App,
+            "/Applications/Foo.app",
+            None,
+        );
+        assert_eq!(
+            app.launch(),
+            Launch::Open {
+                target: "/Applications/Foo.app",
+                browser: None,
+            }
+        );
+    }
+
+    #[test]
+    fn find_by_name_prefers_exact_then_prefix_case_insensitive() {
+        let index = vec![
+            item(
+                "scuttler:settings",
+                "scuttler — Settings",
+                ItemKind::Scuttler,
+                "",
+                None,
+            ),
+            item("a", "Safari Technology Preview", ItemKind::App, "/a", None),
+            item("b", "Safari", ItemKind::App, "/b", None),
+        ];
+        assert_eq!(
+            find_by_name(&index, "safari").map(|i| i.id.as_str()),
+            Some("b")
+        );
+        assert_eq!(
+            find_by_name(&index, "Safari Tech").map(|i| i.id.as_str()),
+            Some("a")
+        );
+        assert_eq!(
+            find_by_name(&index, "SCUTTLER — SETTINGS").map(|i| i.id.as_str()),
+            Some("scuttler:settings")
+        );
+        assert!(find_by_name(&index, "nope").is_none());
     }
 }

@@ -7,7 +7,7 @@ use crate::{
     config::Config,
     error::{CmdError, CmdResult},
     frecency,
-    indexer::{IndexItem, ItemKind},
+    indexer::{IndexItem, Launch},
     panel, terminal, AppState,
 };
 
@@ -395,23 +395,33 @@ pub fn execute(
         frecency::record(&db, &item.id, &query, frecency::now_secs())?;
     }
 
-    match item.kind {
-        ItemKind::Link if item.browser.is_some() => {
-            // infallible: guarded by the match arm
-            let browser = item.browser.as_deref().unwrap();
+    perform(&app, &state, &item)
+}
+
+/// Do what an item's launch says. Shared by Enter and custom shortcuts, so a hotkey
+/// bound to a built-in `scuttler — …` row or a link with a browser behaves exactly as
+/// Enter on that row does.
+fn perform(app: &AppHandle, state: &AppState, item: &IndexItem) -> CmdResult<()> {
+    match item.launch() {
+        Launch::Open {
+            target,
+            browser: Some(browser),
+        } => {
             Command::new("open")
                 .arg("-a")
                 .arg(browser)
-                .arg(&item.path)
+                .arg(target)
                 .spawn()?;
         }
-        ItemKind::App | ItemKind::Settings | ItemKind::Link => {
+        Launch::Open {
+            target,
+            browser: None,
+        } => {
             // `open` handles both bundle paths and x-apple.systempreferences: deep links,
             // with standard NSWorkspace activation (already-running apps come to front).
-            Command::new("open").arg(&item.path).spawn()?;
+            Command::new("open").arg(target).spawn()?;
         }
-        ItemKind::Command => {
-            let slug = item.id.trim_start_matches("cmd:");
+        Launch::Command(slug) => {
             // "Toggle Dark Mode" while the theme policy owns light/dark: flip the
             // policy, not the OS (DECISIONS 2026-09-11, policy). Rust reads one string;
             // the flip itself is TypeScript's (use-appearance-policy).
@@ -433,22 +443,22 @@ pub fn execute(
                 crate::system_commands::run(slug)?;
             }
         }
-        ItemKind::Scuttler => match item.id.as_str() {
-            "scuttler:quit" => app.exit(0),
-            "scuttler:settings" => crate::settings_window::open(&app)?,
-            "scuttler:reindex" => crate::indexer::refresh(&app),
-            "scuttler:colorpicker" => crate::colorpicker::pick(&app),
+        Launch::Scuttler(action) => match action {
+            "quit" => app.exit(0),
+            "settings" => crate::settings_window::open(app)?,
+            "reindex" => crate::indexer::refresh(app),
+            "colorpicker" => crate::colorpicker::pick(app),
             // A launchable row (so a custom shortcut can bind it): summon into `theme ⏎`.
-            "scuttler:theme" => open_panel(app.clone(), "theme".into())?,
-            "scuttler:wallpaper" => {
+            "theme" => open_panel(app.clone(), "theme".into())?,
+            "wallpaper" => {
                 crate::theme::wallpaper_next_current()?;
             }
-            "scuttler:config" => {
+            "config" => {
                 Command::new("open")
                     .arg(crate::config::config_path())
                     .spawn()?;
             }
-            other => return Err(CmdError::NotFound(other.to_string())),
+            other => return Err(CmdError::NotFound(format!("scuttler:{other}"))),
         },
     }
     Ok(())
@@ -467,22 +477,13 @@ pub fn run_bang(app: AppHandle, state: State<'_, AppState>, command: String) -> 
 pub fn launch_by_name(app: &AppHandle, name: &str) -> CmdResult<()> {
     use tauri::Manager;
     let state = app.state::<AppState>();
-    let needle = name.to_lowercase();
     let item = {
         let index = state.index.read().unwrap();
-        index
-            .iter()
-            .find(|i| i.name.to_lowercase() == needle)
-            .or_else(|| {
-                index
-                    .iter()
-                    .find(|i| i.name.to_lowercase().starts_with(&needle))
-            })
+        crate::indexer::find_by_name(&index, name)
             .cloned()
             .ok_or_else(|| CmdError::NotFound(name.to_string()))?
     };
-    Command::new("open").arg(&item.path).spawn()?;
-    Ok(())
+    perform(app, &state, &item)
 }
 
 #[tauri::command]
