@@ -29,6 +29,25 @@
   `SystemTime`: the same clock, 1 ms resolution. Keystroke stays inside the webview on
   `performance.now()`.
 
+### 2026-11-30 · The panel's webview is throttled while hidden, never suspended
+
+- **Context.** The panel hides with `orderOut` (tauri-nspanel's `hide`), so WebKit sees
+  the page as hidden. The main window set no `backgroundThrottling`, which leaves
+  WebKit's default inactive scheduling policy, suspend (tauri-utils documents it as the
+  default, and the bar already opts out with `disabled`, bar.rs). A suspended
+  WebContent process has to be resumed before it can process `panel-shown` and paint,
+  which is the first suspect for a slow first frame after the panel sat hidden.
+- **Decision.** `"backgroundThrottling": "throttle"` on the main window: hidden, the
+  page's timers stay throttled but the process is never suspended. No process, window,
+  watcher or cache is added. The panel also drops a non-setup tenant on `panel-hidden`
+  (the next summon dropped it anyway, `summonedMode`), so a hidden Wi-Fi or agents
+  panel stops polling instead of ticking forever in a webview that no longer suspends.
+- **How we know.** `scripts/timing.sh`: cold summon p50/p95 should fall to the warm
+  numbers. If cold is still well above warm, the next step is `disabled` (as the bar);
+  if warm and cold were already equal before this change, revert it. Check
+  `scripts/mem.sh --webkit` too: an unsuspended WebContent process may keep caches it
+  used to drop.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app

@@ -425,7 +425,13 @@ export default function App() {
         refetchClips()
         inputRef.current?.focus()
       }),
-      listen<number | null>('panel-hidden', (e) => timer.hidden(e.payload)),
+      listen<number | null>('panel-hidden', (e) => {
+        timer.hidden(e.payload)
+        // The next summon drops the tenant anyway; dropping it now unmounts its
+        // polling, which would otherwise keep ticking in the hidden (throttled,
+        // never suspended) webview (DECISIONS 2026-11-30).
+        setPanelMode(summonedMode)
+      }),
       listen<string>('toast', (e) => {
         // Fresh slate under the confirmation: whatever was typed before the
         // panel dismissed is gone, like any other summon.
