@@ -3,7 +3,7 @@ import { searchEmoji } from './emoji'
 import { LOREM_VOLUMES, type LoremVolume } from './lorem'
 import { fuzzyMatch } from './matcher'
 import { evaluate, formatResult } from './math'
-import { MAX_RESULTS, rank } from './ranking'
+import { MAX_RESULTS, rank, suggest } from './ranking'
 import type { Clip, FrecencyMap, IndexItem, Link, ScriptItem } from './types'
 import { detectUrl, fillQuery, quicklinkTarget } from './url'
 
@@ -24,6 +24,24 @@ export type Row = {
   alt?: { label: string; enter: RowEnter }
   /** Tab replaces the prompt with this (`you` ⇥ → `youtube `): the row's trigger word. */
   complete?: string
+  /**
+   * The header this row sits under. The list draws one header line above the first row
+   * of each run of equal sections; rows without one (every typed query) draw none.
+   */
+  section?: string
+}
+
+/** The empty prompt's one section (DECISIONS 2026-11-30). */
+export const SUGGESTIONS_SECTION = 'suggestions'
+
+/** Header lines a list of rows draws: one per run of equal `section`s. */
+export function sectionCount(rows: readonly Row[]): number {
+  let n = 0
+  for (let i = 0; i < rows.length; i++) {
+    const section = rows[i]!.section
+    if (section && section !== rows[i - 1]?.section) n++
+  }
+  return n
 }
 
 export type RowEnter =
@@ -40,6 +58,8 @@ export type RowEnter =
   | { kind: 'delete-clip'; id: number }
   | { kind: 'script-alt-action'; index: number }
   | { kind: 'open-panel'; panel: string }
+  /** Open scuttler's Settings at a page id (`theme`, `agents`, …). */
+  | { kind: 'configure'; page: string }
   /** Enter on a fuzzy-matched built-in trigger item (`lorem`, `clip`). */
   | { kind: 'builtin'; trigger: string }
   | { kind: 'awake-arm'; until: AwakeUntil }
@@ -49,8 +69,28 @@ export type RowEnter =
   /** Step two: generate at Enter time (fresh every copy) and confirm with a toast. */
   | { kind: 'lorem'; volume: LoremVolume }
 
-/** ⌥⏎ per item kind: apps reveal in Finder, links copy their URL. */
+/**
+ * Items that have a page in scuttler's Settings, by item id (`scuttler:<action>`,
+ * `panel:<id>`): the page ⌥⏎ "configure" opens. Only pages that exist; an item without
+ * one gets no configure action (DECISIONS 2026-11-30).
+ */
+const SETTINGS_PAGE: Record<string, string> = {
+  'scuttler:theme': 'theme',
+  'scuttler:wallpaper': 'wallpaper',
+  'scuttler:colorpicker': 'colorpicker',
+  'panel:theme': 'theme',
+  'panel:agents': 'agents',
+  'panel:plugins': 'plugins',
+  'panel:aerospace': 'desktop',
+}
+
+/** ⌥⏎ per item: apps reveal in Finder, links copy their URL, a thing with settings opens them. */
 function itemAlt(item: IndexItem): Row['alt'] {
+  const page =
+    SETTINGS_PAGE[item.kind === 'panel' ? `panel:${item.path}` : item.id]
+  if (page) {
+    return { label: 'configure', enter: { kind: 'configure', page } }
+  }
   if (item.kind === 'app') {
     return {
       label: 'reveal in finder',
@@ -83,10 +123,55 @@ export function searchEngineLabel(template: string): string {
   }
 }
 
+/** An index item as a row: what Enter, ⌥⏎ and Tab do with it, matched or suggested. */
+function itemRow(
+  item: IndexItem,
+  positions: number[],
+  links: readonly Link[],
+): Row {
+  // A quicklink reached by its item (`youtu` → YouTube) is the bare trigger: Enter goes
+  // to the site root, never the raw template, and Tab completes to the word.
+  const quicklink =
+    item.kind === 'link'
+      ? links.find((l) => l.url === item.path && isQuicklink(l))
+      : undefined
+  if (quicklink) {
+    // Complete to the last word: the name when it is one (`you` ⇥ finishes `youtube `),
+    // else the shortcode.
+    const word = quicklinkWords(quicklink).at(-1)
+    const row = quicklinkRows(quicklink, '')[0]!
+    return {
+      ...row,
+      key: item.id,
+      title: item.name,
+      positions,
+      icon: item.icon,
+      ...(word ? { complete: `${word} ` } : {}),
+    }
+  }
+  return {
+    key: item.id,
+    title: item.name,
+    hint: item.hint,
+    positions,
+    icon: item.icon,
+    glyph: kindGlyph(item),
+    enter:
+      item.kind === 'panel'
+        ? { kind: 'open-panel', panel: item.path }
+        : item.kind === 'builtin'
+          ? { kind: 'builtin', trigger: item.path }
+          : { kind: 'execute', id: item.id },
+    alt: itemAlt(item),
+    ...(item.kind === 'builtin' ? { complete: `${item.path} ` } : {}),
+  }
+}
+
 /**
  * Launch mode, top to bottom: URL row (when the query is URL-ish), inline-math row (when it
  * computes), ranked matches, and — only when none of the above produced anything — the
- * Alfred-style search fallback.
+ * Alfred-style search fallback. The empty prompt lists suggestions instead: what has
+ * been launched lately, under one section header, the first row Enter's target.
  */
 export function launchRows(
   query: string,
@@ -95,6 +180,13 @@ export function launchRows(
   searchFallback: string,
   links: readonly Link[] = [],
 ): Row[] {
+  if (query.length === 0) {
+    return suggest(index, frecency).map((item) => ({
+      ...itemRow(item, [], links),
+      section: SUGGESTIONS_SECTION,
+    }))
+  }
+
   const rows: Row[] = []
 
   const url = detectUrl(query)
@@ -135,43 +227,7 @@ export function launchRows(
   }
 
   for (const { item, positions } of rank(query, index, frecency)) {
-    // A fuzzy-matched quicklink (`youtu` → YouTube) is the bare trigger: Enter goes to the
-    // site root, never the raw template, and Tab completes to the word.
-    const quicklink =
-      item.kind === 'link'
-        ? links.find((l) => l.url === item.path && isQuicklink(l))
-        : undefined
-    if (quicklink) {
-      // Complete to the last word: the name when it is one (`you` ⇥ finishes `youtube `),
-      // else the shortcode.
-      const word = quicklinkWords(quicklink).at(-1)
-      const row = quicklinkRows(quicklink, '')[0]!
-      rows.push({
-        ...row,
-        key: item.id,
-        title: item.name,
-        positions,
-        icon: item.icon,
-        ...(word ? { complete: `${word} ` } : {}),
-      })
-      continue
-    }
-    rows.push({
-      key: item.id,
-      title: item.name,
-      hint: item.hint,
-      positions,
-      icon: item.icon,
-      glyph: kindGlyph(item),
-      enter:
-        item.kind === 'panel'
-          ? { kind: 'open-panel', panel: item.path }
-          : item.kind === 'builtin'
-            ? { kind: 'builtin', trigger: item.path }
-            : { kind: 'execute', id: item.id },
-      alt: itemAlt(item),
-      ...(item.kind === 'builtin' ? { complete: `${item.path} ` } : {}),
-    })
+    rows.push(itemRow(item, positions, links))
   }
 
   if (rows.length === 0 && query.trim().length > 0) {

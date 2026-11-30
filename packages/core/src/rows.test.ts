@@ -14,6 +14,7 @@ import {
   quicklinkWords,
   scriptRows,
   searchEngineLabel,
+  sectionCount,
 } from './rows'
 import type { IndexItem, Link } from './types'
 
@@ -64,9 +65,96 @@ describe('launchRows', () => {
     expect(rows.some((r) => r.key === 'search-fallback')).toBe(false)
   })
 
-  it('empty query yields no rows at all', () => {
+  it('empty query with no history yields no rows at all', () => {
     expect(launchRows('', ITEMS, {}, GOOGLE)).toEqual([])
     expect(launchRows('   ', ITEMS, {}, GOOGLE)).toEqual([])
+  })
+
+  it('empty query suggests what has been launched, under one section, Enter launching the first', () => {
+    const rows = launchRows(
+      '',
+      ITEMS,
+      { '/Applications/Slack.app': 4, '/Applications/Safari.app': 1 },
+      GOOGLE,
+    )
+    expect(rows.map((r) => r.title)).toEqual(['Slack', 'Safari'])
+    expect(rows.map((r) => r.section)).toEqual(['suggestions', 'suggestions'])
+    expect(rows[0]!.enter).toEqual({
+      kind: 'execute',
+      id: '/Applications/Slack.app',
+    })
+    expect(rows[0]!.positions).toEqual([])
+    expect(rows[0]!.alt?.label).toBe('reveal in finder')
+    expect(sectionCount(rows)).toBe(1)
+  })
+
+  it('a typed query carries no section', () => {
+    const rows = launchRows(
+      'sl',
+      ITEMS,
+      { '/Applications/Slack.app': 4 },
+      GOOGLE,
+    )
+    expect(rows[0]!.title).toBe('Slack')
+    expect(rows.every((r) => r.section === undefined)).toBe(true)
+    expect(sectionCount(rows)).toBe(0)
+  })
+
+  it('a suggested quicklink opens the site root, as it does when matched', () => {
+    const yt: IndexItem = {
+      id: 'link:YouTube',
+      name: 'YouTube',
+      kind: 'link',
+      path: 'https://youtube.com/results?search_query={query}',
+      hint: 'link',
+      icon: null,
+      aliases: [],
+    }
+    const links: Link[] = [{ name: 'YouTube', url: yt.path, trigger: 'yt' }]
+    const rows = launchRows('', [yt], { 'link:YouTube': 2 }, GOOGLE, links)
+    expect(rows[0]!.enter).toEqual({
+      kind: 'open-url',
+      url: 'https://youtube.com/',
+    })
+    expect(rows[0]!.section).toBe('suggestions')
+  })
+
+  it('an item with a settings page gets a labelled configure action on alt-Enter', () => {
+    const theme: IndexItem = {
+      id: 'scuttler:theme',
+      name: 'scuttler — Theme switcher',
+      kind: 'scuttler',
+      path: '',
+      hint: 'scuttler',
+      icon: null,
+      aliases: ['theme'],
+    }
+    const agents: IndexItem = {
+      id: 'panel:agents',
+      name: 'Agents',
+      kind: 'panel',
+      path: 'agents',
+      hint: 'coding agent sessions',
+      icon: null,
+      aliases: ['agents'],
+    }
+    const wifi: IndexItem = {
+      ...agents,
+      id: 'panel:wifi',
+      name: 'Wi-Fi',
+      path: 'wifi',
+    }
+    const suggested = launchRows('', [theme], { 'scuttler:theme': 1 }, GOOGLE)
+    expect(suggested[0]!.alt).toEqual({
+      label: 'configure',
+      enter: { kind: 'configure', page: 'theme' },
+    })
+    const matched = launchRows('agen', [agents, wifi], {}, GOOGLE)
+    expect(matched[0]!.alt).toEqual({
+      label: 'configure',
+      enter: { kind: 'configure', page: 'agents' },
+    })
+    expect(launchRows('wi', [wifi], {}, GOOGLE)[0]!.alt).toBeUndefined()
   })
 
   it('panel items fuzzy-match like apps and Enter opens the panel', () => {
