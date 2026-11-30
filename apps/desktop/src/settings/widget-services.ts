@@ -1,4 +1,4 @@
-import type { WidgetServiceType } from '@scuttler/tui'
+import type { WidgetServiceType, WidgetSetting } from '@scuttler/tui'
 
 import type { WidgetService } from '../lib/config'
 
@@ -78,6 +78,23 @@ export function setServiceValue(
     else delete values[key]
     return { ...s, values }
   })
+}
+
+/** What a widget's or plugin's configure screen holds, in one line for the
+ * Widgets and Plugins inventories: its services by name when the manifest
+ * declares any, else a count of its plain settings. */
+export function configureSummary(
+  declared: { services?: WidgetServiceType[]; settings?: WidgetSetting[] },
+  instances: WidgetService[],
+): string {
+  if (declared.services?.length) {
+    if (!instances.length) return 'no services yet'
+    const names = instances.map((s) => s.label || s.type).join(', ')
+    const noun = instances.length === 1 ? 'service' : 'services'
+    return `${instances.length} ${noun}: ${names}`
+  }
+  const n = declared.settings?.length ?? 0
+  return n ? `${n} ${n === 1 ? 'setting' : 'settings'}` : 'nothing to configure'
 }
 
 /** Required settings this service still lacks: plain values in config,

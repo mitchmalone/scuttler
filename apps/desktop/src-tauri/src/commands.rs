@@ -746,6 +746,8 @@ pub fn widget_tick(id: String) {
 /// declares `secret` — plain settings go through `config.widgets`. With
 /// `service`, the key belongs to that configured service (its type declares
 /// it) and is stored under `widget/<id>/<service>/<KEY>` (DECISIONS 2026-11-27).
+/// Plugins use it the same way: their services share `config.widgetServices`
+/// (DECISIONS 2026-11-30).
 #[tauri::command]
 pub fn widget_secret_set(
     id: String,

@@ -40,7 +40,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
-use crate::widgets::{WidgetAuth, WidgetRequire, WidgetSetting};
+use crate::widgets::{WidgetAuth, WidgetRequire, WidgetServiceType, WidgetSetting};
 
 // ---- the contract ------------------------------------------------------
 
@@ -98,6 +98,12 @@ pub struct PluginManifest {
     pub auth: Option<WidgetAuth>,
     #[serde(default)]
     pub requires: Vec<WidgetRequire>,
+    /// Kinds of service the user can add, several of a kind if they like —
+    /// the same shape and rules as a widget's (DECISIONS 2026-11-27,
+    /// 2026-11-30). Instances live in `config.widgetServices[<id>]` and reach
+    /// the service as `SCUTTLER_SERVICES`.
+    #[serde(default)]
+    pub services: Vec<WidgetServiceType>,
     /// Privacy classes the service touches (`bluetooth`, `camera`, …; see
     /// permissions.rs). Shown before enabling; checked and asked for before
     /// the service runs; a stale bundle without the usage string blocks it.
@@ -190,6 +196,8 @@ pub struct PluginState {
     pub requires: Vec<WidgetRequire>,
     /// Required settings currently unset; non-empty = not run, "needs setup".
     pub needs: Vec<String>,
+    /// Kinds of service the user can add (manifest `services`).
+    pub services: Vec<WidgetServiceType>,
     /// Declared privacy permissions with what macOS says about each; one not
     /// granted (and not merely unasked) keeps the service from running.
     #[serde(default)]
@@ -314,6 +322,35 @@ pub fn secret_keys_present(id: &str) -> Vec<String> {
     crate::widget_secrets::present(id, &keys)
 }
 
+/// The plugin's declared service type `kind`, for the service secret checks
+/// the widget commands share (widgets.rs `service_type`).
+pub fn service_type(id: &str, kind: &str) -> Option<WidgetServiceType> {
+    PLUGINS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e.state.id == id)
+        .and_then(|e| e.manifest.services.iter().find(|t| t.kind == kind).cloned())
+}
+
+/// The env a plugin's service runs with: its settings (and the required ones
+/// still unset), plus `SCUTTLER_SERVICES` when the manifest declares services.
+fn service_env(
+    app: &AppHandle,
+    id: &str,
+    settings: &[WidgetSetting],
+    services: &[WidgetServiceType],
+) -> (Vec<(String, String)>, Vec<String>) {
+    let (mut env, needs) = crate::widgets::settings_for(app, id, settings);
+    if !services.is_empty() {
+        env.push((
+            crate::widgets::SERVICES_ENV.into(),
+            crate::widgets::services_env(app, id, services),
+        ));
+    }
+    (env, needs)
+}
+
 pub fn has(id: &str) -> bool {
     PLUGINS.lock().unwrap().iter().any(|e| e.state.id == id)
 }
@@ -373,6 +410,7 @@ pub fn parse_manifest(json: &str) -> Result<PluginManifest, String> {
             return Err(format!("bad setting key {:?}", s.key));
         }
     }
+    crate::widgets::validate_service_types(&mut m.services)?;
     Ok(m)
 }
 
@@ -521,6 +559,7 @@ fn fresh_state(m: &PluginManifest, first_party: bool, dir: &Path) -> PluginState
         auth: m.auth.clone(),
         requires: m.requires.clone(),
         needs: Vec::new(),
+        services: m.services.clone(),
         permissions: declared_permissions(m)
             .into_iter()
             .map(crate::permissions::describe)
@@ -804,7 +843,7 @@ pub fn module_source(id: &str, file: &str) -> Result<String, String> {
 fn supervise(app: AppHandle, id: String, generation: u64) {
     let mut backoff: u64 = 1;
     loop {
-        let Some((service, settings, timeout, declared)) = ({
+        let Some((service, (settings, services), timeout, declared)) = ({
             let reg = PLUGINS.lock().unwrap();
             reg.iter()
                 .find(|e| e.state.id == id && e.generation == generation)
@@ -812,7 +851,7 @@ fn supervise(app: AppHandle, id: String, generation: u64) {
                     e.service.clone().map(|s| {
                         (
                             s,
-                            e.manifest.settings.clone(),
+                            (e.manifest.settings.clone(), e.manifest.services.clone()),
                             e.manifest.timeout,
                             declared_permissions(&e.manifest),
                         )
@@ -821,7 +860,7 @@ fn supervise(app: AppHandle, id: String, generation: u64) {
         }) else {
             return;
         };
-        let (env, mut needs) = crate::widgets::settings_for(&app, &id, &settings);
+        let (env, mut needs) = service_env(&app, &id, &settings, &services);
         // Permissions: ask now for anything macOS has not decided (one
         // predictable prompt, in scuttler's name, before the service exists),
         // and do not run while one is denied or this bundle cannot ask —
@@ -1311,9 +1350,9 @@ fn tick(
     generation: u64,
     service: PathBuf,
     timeout: Duration,
-    settings: Vec<WidgetSetting>,
+    (settings, services): (Vec<WidgetSetting>, Vec<WidgetServiceType>),
 ) {
-    let (env, needs) = crate::widgets::settings_for(&app, &id, &settings);
+    let (env, needs) = service_env(&app, &id, &settings, &services);
     let result = if needs.is_empty() {
         let out = || -> Result<serde_json::Value, String> {
             let mut cmd = crate::runtime::command_for(&service)?;
@@ -1552,7 +1591,14 @@ pub fn start(app: AppHandle, disabled: &[String]) {
     });
 
     std::thread::spawn(move || loop {
-        let due: Vec<(String, u64, PathBuf, Duration, Vec<WidgetSetting>)> = {
+        type Due = (
+            String,
+            u64,
+            PathBuf,
+            Duration,
+            (Vec<WidgetSetting>, Vec<WidgetServiceType>),
+        );
+        let due: Vec<Due> = {
             let mut reg = PLUGINS.lock().unwrap();
             let now = Instant::now();
             reg.iter_mut()
@@ -1571,7 +1617,7 @@ pub fn start(app: AppHandle, disabled: &[String]) {
                             e.generation,
                             s,
                             Duration::from_secs(e.manifest.timeout),
-                            e.manifest.settings.clone(),
+                            (e.manifest.settings.clone(), e.manifest.services.clone()),
                         )
                     })
                 })
@@ -1608,6 +1654,35 @@ mod tests {
         assert!(parse_manifest(r#"{"id":"x","kinds":["overlay"]}"#).is_err());
         assert!(parse_manifest(r#"{"id":"x","schemaVersion":2}"#).is_err());
         assert!(parse_manifest(r#"{"id":"x","settings":[{"key":"lower"}]}"#).is_err());
+    }
+
+    #[test]
+    fn manifest_services_parse_and_validate() {
+        let m = parse_manifest(
+            r#"{"id":"hosts","services":[
+                {"type":"ssh","name":"SSH host","icon":"server","settings":[
+                    {"key":"SSH_HOST","required":true},
+                    {"key":"SSH_KEY","label":"Key","secret":true}]},
+                {"type":"http"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.services.len(), 2);
+        assert_eq!(m.services[0].settings[0].label, "SSH_HOST");
+        assert_eq!(m.services[1].name, "http");
+        assert!(parse_manifest(r#"{"id":"x"}"#).unwrap().services.is_empty());
+        assert!(parse_manifest(r#"{"id":"x","services":[{"type":"Bad Type"}]}"#).is_err());
+        assert!(parse_manifest(r#"{"id":"x","services":[{"type":"a"},{"type":"a"}]}"#).is_err());
+        assert!(parse_manifest(
+            r#"{"id":"x","services":[{"type":"a","settings":[{"key":"lower"}]}]}"#
+        )
+        .is_err());
+        assert!(parse_manifest(
+            r#"{"id":"x","services":[{"type":"a","settings":[{"key":"A"},{"key":"A"}]}]}"#
+        )
+        .is_err());
+        let nine: Vec<String> = (0..9).map(|i| format!(r#"{{"type":"t{i}"}}"#)).collect();
+        let many = format!(r#"{{"id":"x","services":[{}]}}"#, nine.join(","));
+        assert!(parse_manifest(&many).is_err());
     }
 
     #[test]

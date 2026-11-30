@@ -66,12 +66,15 @@ Tauri; it gets a four-call `host` and nothing else.
 - `timeout` — seconds a tick may run (default 10, max 60).
 - `panel` — `title`, `hint` (dim row copy), extra `triggers`, fuzzy `aliases`.
 - `settings`, `requires`, `auth` — what the plugin needs from the user; defined under
-  **Settings and sign-in** below. Settings are collected in Settings → Menubar → Plugins
-  and delivered as **env**; secrets go to the Keychain; `auth` means `service.ts auth`
-  runs the plugin's own sign-in.
+  **Settings and sign-in** below. Settings are collected on the plugin's configure
+  screen (Settings → Plugins → configure) and delivered as **env**; secrets go to the
+  Keychain; `auth` means `service.ts auth` runs the plugin's own sign-in.
+- `services` — kinds of thing the user can add several of (two hosts, three servers),
+  each with its own settings; defined under **Services** below.
 - `permissions` — privacy classes the service touches: `bluetooth`, `camera`,
   `microphone`, `location`, `contacts`, `calendars`, `reminders`, `photos`,
-  `local-network`. Shown under the plugin in Settings with what macOS currently says;
+  `local-network`. Named on the plugin's row in Settings → Plugins and listed on its
+  configure screen with what macOS currently says;
   before the service runs scuttler **asks** for any it has not decided (one prompt, in
   scuttler's name, at a predictable moment) and **does not run it** while one is denied
   — the row says so and offers the Privacy pane. An unknown name fails the manifest.
@@ -180,7 +183,7 @@ variables**. The plugin never touches a store (DECISIONS 2026-08-19;
 - `required: true` — until it's set the service is **not run**: the cell is a dim glyph,
   the card and the settings row say `needs setup: <KEYS>`. Optional settings arrive unset.
 - Up to 16 settings. Defaults in the file beat fields in the UI.
-- `requires` — static prerequisites, shown under the plugin in Settings with the fix
+- `requires` — static prerequisites, shown on the plugin's configure screen with the fix
   copyable, so the expectation is visible before anything fails.
 - `auth` — the plugin owns an OAuth / device flow: scuttler runs `service.ts auth` (same
   env as a tick; up to 15 minutes; **cancel** kills it) and reads **one JSON object per
@@ -191,6 +194,36 @@ variables**. The plugin never touches a store (DECISIONS 2026-08-19;
   When a token expires the plugin answers `setup`, not `error`. The GitHub device flow that
   `apps/desktop/widgets/github-actions.ts` carried is the worked example, in git history
   before 9daa1d1 (that widget became `jobs.ts`, DECISIONS 2026-11-27).
+
+### Services
+
+A plugin that watches several things of a kind declares `services`, exactly as a widget
+does ([WIDGETS.md](WIDGETS.md#services)): the types the user can add, each with its own
+`settings` (same rules as above, up to 16) and `requires`. Up to 8 types; `type` is a
+file-safe word, unique in the manifest; `name` and `icon` (lucide) are what the configure
+screen and its **add service** dropdown show.
+
+```json
+"services": [
+  { "type": "ssh", "name": "SSH host", "icon": "server",
+    "settings": [
+      { "key": "SSH_HOST", "label": "Host", "hint": "an ssh alias", "required": true },
+      { "key": "SSH_PASSWORD", "label": "Password", "secret": true }
+    ] }
+]
+```
+
+The same type can be added more than once. Instances are stored in
+`config.widgetServices[<plugin id>]` (`{ id, type, label, values }`, plain values only),
+secrets in the Keychain per service (`widget/<plugin id>/<service id>/<KEY>`). The
+service gets `SCUTTLER_SERVICES`, a JSON array of the **complete** ones
+(`[{ "id", "type", "label", "settings": { KEY: value } }]`); one missing a required value
+is left out, so the plugin never sees it and fetches nothing for it. A tick-mode service
+reads the current list on every tick. A stream-mode service reads it once, when it
+starts, so the user **restarts** it after changing services (plain settings behave
+the same way). The manifest is checked when the plugin is discovered: a bad type word, a
+duplicate type, too many types, or a bad or duplicate setting key in a type fails the
+manifest like any other error.
 
 ## `cell.tsx` and `panel.tsx` — the UI
 
@@ -240,7 +273,11 @@ files runs under either.
 
 ## Install, manage, debug
 
-- **Install:** Settings → Menubar → Plugins → paste a git URL (one `git clone --depth 1`,
+- **Configure:** Settings → Plugins → **configure** on the plugin's row opens its own
+  screen — permissions, services, settings, prerequisites — the same screen a widget
+  gets (DECISIONS 2026-11-30). The row itself is the inventory: toggle, status, what the
+  plugin asks macOS for, and a one-line summary of what is configured.
+- **Install:** Settings → Plugins → paste a git URL (one `git clone --depth 1`,
   on click, never in the background), or `git clone` into
   `~/.config/scuttler/plugins/` yourself — the watcher picks it up.
 - **Off/on:** the checkbox in Settings (`config.plugins.disabled`). A disabled plugin's
