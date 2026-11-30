@@ -68,6 +68,7 @@ mod system_commands;
 mod terminal;
 mod theme;
 mod theme_editors;
+mod timing;
 mod tray;
 mod updates;
 mod usage;
@@ -282,6 +283,9 @@ pub fn run() {
             appearance::configure(cfg.focus_wallpaper.enabled);
             appearance::watch(app.handle().clone());
             user_themes::watch(app.handle().clone());
+
+            // Opt-in summon timing (SCUTTLER_TIMING); registers nothing when off.
+            timing::start(app.handle());
 
             // §7 budget: cold start → hotkey registered < 1s.
             eprintln!(

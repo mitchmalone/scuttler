@@ -49,7 +49,7 @@ pub fn init(app: &AppHandle) -> CmdResult<()> {
         if let Ok(panel) = handle.get_webview_panel("main") {
             if panel.is_visible() {
                 panel.hide();
-                let _ = handle.emit("panel-hidden", ());
+                let _ = handle.emit("panel-hidden", crate::timing::stamp());
             }
         }
     });
@@ -73,15 +73,20 @@ pub fn toggle(app: &AppHandle) {
 
 pub fn show(app: &AppHandle) {
     let started = std::time::Instant::now();
+    // The hotkey handler reaches here synchronously (shortcut::handle → toggle), so this
+    // is "hotkey received" for the summon timing; None unless SCUTTLER_TIMING is set.
+    let received = crate::timing::stamp();
     let Ok(panel) = app.get_webview_panel("main") else {
         return;
     };
     position_on_mouse_screen(app);
-    // Fresh prompt every summon (PRD §4.1): the frontend clears on this event.
-    let _ = app.emit("panel-shown", ());
+    // Fresh prompt every summon (PRD §4.1): the frontend clears on this event, and
+    // measures its first painted frame against the stamp (timing.rs).
+    let _ = app.emit("panel-shown", received);
     panel.show_and_make_key();
     // §7 budget: hotkey → visible < 100ms. This measures the native side of that path.
     eprintln!("[scuttler perf] summon {}µs", started.elapsed().as_micros());
+    crate::timing::record_show(received);
 }
 
 /// Flash a one-line confirmation ("Copied #FF6B8C to clipboard") without taking key
@@ -111,7 +116,7 @@ pub fn hide(app: &AppHandle) {
         return;
     };
     panel.hide();
-    let _ = app.emit("panel-hidden", ());
+    let _ = app.emit("panel-hidden", crate::timing::stamp());
 }
 
 /// Horizontally centered, ~30% down, on the screen containing the mouse pointer (PRD §4.1).

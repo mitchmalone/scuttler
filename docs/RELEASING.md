@@ -21,6 +21,27 @@ scripts/release.sh 0.4.0 --dry-run
 scripts/release.sh 0.4.0          # or --unsigned while the cert is pending
 ```
 
+### The perf receipts (step 1, before the notes are done)
+
+Taken on a release build installed in `/Applications` (`scripts/dev-install.sh --build`),
+the primary Mac, one display. The preflight refuses notes that still hold `_ ms` / `_ MB`.
+
+```sh
+scripts/mem.sh --receipt          # idle memory: reference config, a minute after launch
+
+scripts/timing.sh --record        # relaunch with SCUTTLER_TIMING=1, fresh log
+# ~30 summons with a few seconds hidden between, at least 5 after a minute or more
+# hidden (the cold row), a few queries typed, a few launches with Enter
+scripts/timing.sh                 # n / p50 / p95 / max: summon (warm, cold), keystroke, enter
+scripts/timing.sh --off           # relaunch without timing
+```
+
+The notes' table takes `p50 / p95` for summon (hotkey → first frame), keystroke
+(→ results painted) and enter (→ panel hidden), plus the cold summon p95 in the
+paragraph under it. Summon and enter cross the Rust/webview boundary on the wall clock
+and read to 1 ms. Timing is off in every normal launch: the variable lives only in the
+process `--record` started (DECISIONS 2026-11-30).
+
 ### Local half (`scripts/release.sh`) — every step fail-fast, nothing optional
 
 1. **Preflight** — tools present; repo clean and on `main`; `gh` authed; repo public; tag
