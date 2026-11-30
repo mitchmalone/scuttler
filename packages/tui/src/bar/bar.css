@@ -181,9 +181,11 @@
   40% {
     transform: rotate(0deg);
   }
+  /* The arm rests open, about 16deg above the board (lucide's paths); a positive
+     turn on the hinge brings it down flat, the clap, then it opens again. */
   60%,
   72% {
-    transform: rotate(-18deg);
+    transform: rotate(16deg);
   }
   80%,
   100% {
