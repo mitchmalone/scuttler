@@ -5,9 +5,9 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 
 import { pickTheme } from '../lib/appearance-ui'
 import type { Config } from '../lib/config'
-import { updateConfig } from '../lib/config-write'
+import { updateConfig, updateConfigReport } from '../lib/config-write'
 import { desktopStatus } from '../lib/desktop'
-import { hooksInstall, hooksSettled } from '../lib/hooks'
+import { hooksSettled } from '../lib/hooks'
 import {
   type SetupChoices,
   type SetupStep,
@@ -128,30 +128,26 @@ export function OnboardingPanelContainer({ onClose }: { onClose: () => void }) {
     const out: string[] = []
     let written: Config
     try {
-      written = await updateConfig((c) =>
+      // Watching agents needs the Claude hook; boot only mends it when the monitor
+      // was already on, so the write that turns the monitor on registers it, in
+      // Rust (`panel_write_config`; Settings → Agents has `hooks_install`).
+      const report = await updateConfigReport((c) =>
         applySetup(c, choices, (cc, theme) => pickTheme(cc, inputs, theme)),
       )
+      written = report.config
+      if (report.hooksError)
+        out.push(
+          `Couldn't register the Claude hook: ${report.hooksError}. Settings → Agents can retry.`,
+        )
+      else if (report.hooks && !hooksSettled(report.hooks))
+        out.push(
+          'The Claude hook is not registered for every account yet. Settings → Agents shows which.',
+        )
     } catch (e) {
       setNotes([`Couldn't save setup: ${message(e)}`])
       return
     }
     applied.current = true
-    if (choices.agents && !base.agents) {
-      // Watching agents needs the Claude hook; boot only mends it when the monitor
-      // was already on, so register it now (Settings → Agents does the same).
-      await hooksInstall()
-        .then((s) => {
-          if (!hooksSettled(s))
-            out.push(
-              'The Claude hook is not registered for every account yet. Settings → Agents shows which.',
-            )
-        })
-        .catch((e) =>
-          out.push(
-            `Couldn't register the Claude hook: ${message(e)}. Settings → Agents can retry.`,
-          ),
-        )
-    }
     // A new theme name fans out from App; turning the rung on alone does not.
     if (choices.match && !base.match && written.theme === config.theme) {
       await applyThemeEverywhere(written).catch((e) =>

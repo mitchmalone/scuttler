@@ -1,0 +1,30 @@
+{
+  "permission": [
+    {
+      "identifier": "window-bar",
+      "description": "The bar: read what it shows and act on a click. It loads plugin cells, so it can change no setting.",
+      "commands": {
+        "allow": [
+          "agent_jump",
+          "awake_readings",
+          "awake_release",
+          "awake_status",
+          "bar_battery_detail",
+          "bar_set_dropdown",
+          "bar_snapshot",
+          "bar_switch_workspace",
+          "open_panel",
+          "open_path",
+          "plugin_module",
+          "plugin_send",
+          "plugin_state",
+          "read_config",
+          "script_action",
+          "theme_user_list",
+          "wifi_status"
+        ],
+        "deny": []
+      }
+    }
+  ]
+}

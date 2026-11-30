@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "bar",
+  "description": "The bar: read what it shows and act on a click. It loads plugin cells, so it can change no setting.",
+  "windows": ["bar-*"],
+  "permissions": ["core:default", "window-bar"]
+}

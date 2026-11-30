@@ -621,9 +621,58 @@ pub fn add_quicklink(
 }
 
 /// Settings window save: validate by type, write pretty JSON; the watcher hot-applies.
+/// Granted to the settings window only (capabilities/settings.json).
 #[tauri::command]
 pub fn write_config(config: Config) -> CmdResult<()> {
     crate::config::save(&config)
+}
+
+/// What a panel write did. Mirrors `PanelWrite` in src/lib/config-write.ts.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelWrite {
+    /// The config now on disk: the file plus the keys the panel may set.
+    pub config: Config,
+    /// Set when this write turned the agents monitor on, which registers the Claude
+    /// hook (Settings → Agents does the same with `hooks_install`).
+    pub hooks: Option<crate::hooks::HooksStatus>,
+    /// Why that registration failed; the config was written all the same.
+    pub hooks_error: Option<String>,
+}
+
+/// The launcher panel's config writer (DECISIONS 2026-11-30): the theme panel, the
+/// light/dark policy and first-launch setup. It takes a whole config but keeps only
+/// the keys those screens own (`config::panel_merge`); anything else needs the
+/// settings window's `write_config`.
+#[tauri::command]
+pub async fn panel_write_config(config: Config) -> CmdResult<PanelWrite> {
+    let path = crate::config::config_path();
+    let raw = std::fs::read_to_string(&path)?;
+    let monitored = |c: &Config| c.agents.monitor;
+    let was = serde_json::from_str::<Config>(&raw)
+        .map(|c| monitored(&c))
+        .unwrap_or(false);
+    // A parse error refuses: never write defaults over a hand-edited file.
+    let next = crate::config::panel_merge(&raw, &config).map_err(|e| {
+        CmdError::Internal(format!(
+            "{} is not valid JSON, nothing written: {e}",
+            path.display()
+        ))
+    })?;
+    crate::config::save(&next)?;
+    let (hooks, hooks_error) = if monitored(&next) && !was {
+        match crate::hooks::install() {
+            Ok(status) => (Some(status), None),
+            Err(e) => (None, Some(e.to_string())),
+        }
+    } else {
+        (None, None)
+    };
+    Ok(PanelWrite {
+        config: next,
+        hooks,
+        hooks_error,
+    })
 }
 
 /// Open scuttler's editable surfaces from settings: the config file (default editor),

@@ -1,0 +1,12 @@
+{
+  "permission": [
+    {
+      "identifier": "window-loupe",
+      "description": "The colour loupe: capture the pixels under it and report the pick.",
+      "commands": {
+        "allow": ["loupe_capture", "loupe_done"],
+        "deny": []
+      }
+    }
+  ]
+}

@@ -192,6 +192,7 @@ pub fn run() {
             commands::reveal_item,
             commands::delete_clip,
             commands::write_config,
+            commands::panel_write_config,
             commands::open_settings,
             commands::open_panel,
             commands::list_screenshots,

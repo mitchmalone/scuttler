@@ -689,6 +689,58 @@ pub fn with_link(raw: &str, link: Link) -> Result<Config, serde_json::Error> {
     Ok(cfg)
 }
 
+/// What the launcher panel may write (`panel_write_config`, DECISIONS 2026-11-30):
+/// `raw` is the file on disk, `proposed` the config the panel wants. Only the keys the
+/// panel's own screens set are taken from `proposed`: the theme and its appearance
+/// policy (the theme panel, the light/dark policy), and first-launch setup's answers
+/// (hotkey, bar, agents monitor and limits, the theme rung, tiling, and clearing
+/// `setupPending`). Every other key stays as the file has it, so the whole-config
+/// writer is the settings window's alone. A malformed file is an error, never defaults.
+pub fn panel_merge(raw: &str, proposed: &Config) -> Result<Config, serde_json::Error> {
+    let mut next: Config = serde_json::from_str(raw)?;
+    next.theme = proposed.theme.clone();
+    next.appearance.policy = proposed.appearance.policy.clone();
+    next.appearance.everywhere = proposed.appearance.everywhere;
+    next.appearance.editors = proposed.appearance.editors;
+    next.hotkey = proposed.hotkey.clone();
+    next.bar.enabled = proposed.bar.enabled;
+    next.agents.monitor = proposed.agents.monitor;
+    next.agents.usage = proposed.agents.usage;
+    next.agents.claude_creds = proposed.agents.claude_creds;
+    // Setup can be finished or put off from the panel, never re-armed.
+    next.setup_pending = next.setup_pending && proposed.setup_pending;
+    // `desktop` is opaque here (core owns its shape): move the one switch, leave the rest.
+    let tiling = |c: &Config| {
+        c.desktop
+            .pointer("/tiling/enabled")
+            .and_then(serde_json::Value::as_bool)
+    };
+    if let Some(enabled) = tiling(proposed).filter(|e| Some(*e) != tiling(&next)) {
+        set_tiling_enabled(&mut next.desktop, enabled);
+    }
+    Ok(next)
+}
+
+/// `desktop.tiling.enabled = enabled`, creating either object when the file has none.
+fn set_tiling_enabled(desktop: &mut serde_json::Value, enabled: bool) {
+    use serde_json::{Map, Value};
+    if !desktop.is_object() {
+        *desktop = Value::Object(Map::new());
+    }
+    let Some(root) = desktop.as_object_mut() else {
+        return;
+    };
+    let tiling = root
+        .entry("tiling")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if !tiling.is_object() {
+        *tiling = Value::Object(Map::new());
+    }
+    if let Some(tiling) = tiling.as_object_mut() {
+        tiling.insert("enabled".into(), Value::Bool(enabled));
+    }
+}
+
 /// Load the config, writing the default file on first run so it's discoverable/editable.
 /// The bool is true when this call created the file — i.e. this is a first run.
 pub fn load_or_create() -> CmdResult<(Config, bool)> {
@@ -819,6 +871,102 @@ mod tests {
         assert_eq!(back.hotkey, "Alt+Space");
         assert_eq!(back.terminal, Terminal::Ghostty);
         assert!(back.bang_new_window);
+    }
+
+    /// A config as the panel would send it: `raw` with `edit` applied to its JSON.
+    fn proposed(raw: &str, edit: impl FnOnce(&mut serde_json::Value)) -> Config {
+        let cfg: Config = serde_json::from_str(raw).unwrap();
+        let mut value = serde_json::to_value(cfg).unwrap();
+        edit(&mut value);
+        serde_json::from_value(value).unwrap()
+    }
+
+    fn json(cfg: &Config) -> serde_json::Value {
+        serde_json::to_value(cfg).unwrap()
+    }
+
+    #[test]
+    fn panel_merge_takes_the_theme_and_its_policy() {
+        let raw = r#"{"theme":"scuttler","appearance":{"mode":"system","light":"a","dark":"b"}}"#;
+        let want = proposed(raw, |v| {
+            v["theme"] = "dracula".into();
+            v["appearance"]["dark"] = "dracula".into();
+        });
+        let out = panel_merge(raw, &want).unwrap();
+        assert_eq!(out.theme, "dracula");
+        assert_eq!(json(&out)["appearance"]["dark"], "dracula");
+        assert_eq!(json(&out)["appearance"]["light"], "a");
+    }
+
+    #[test]
+    fn panel_merge_takes_setup_answers() {
+        let raw = r#"{"setupPending":true,"desktop":{"tiling":{"enabled":false,"gaps":4}}}"#;
+        let want = proposed(raw, |v| {
+            v["setupPending"] = false.into();
+            v["hotkey"] = "Cmd+Space".into();
+            v["bar"]["enabled"] = true.into();
+            v["agents"]["monitor"] = true.into();
+            v["agents"]["usage"] = true.into();
+            v["agents"]["claudeCreds"] = true.into();
+            v["appearance"]["everywhere"] = true.into();
+            v["appearance"]["editors"] = true.into();
+            v["desktop"]["tiling"]["enabled"] = true.into();
+        });
+        let out = panel_merge(raw, &want).unwrap();
+        assert!(!out.setup_pending);
+        assert_eq!(out.hotkey, "Cmd+Space");
+        assert!(out.bar.enabled && out.agents.monitor && out.agents.usage);
+        assert!(out.agents.claude_creds && out.appearance.everywhere && out.appearance.editors);
+        assert_eq!(
+            out.desktop,
+            serde_json::json!({"tiling":{"enabled":true,"gaps":4}})
+        );
+    }
+
+    #[test]
+    fn panel_merge_ignores_every_consent_key_the_panel_has_no_screen_for() {
+        let raw = r#"{"plugins":{"disabled":["x"]},"desktop":{"borders":{"enabled":false}}}"#;
+        let before = json(&serde_json::from_str::<Config>(raw).unwrap());
+        let want = proposed(raw, |v| {
+            v["colorLoupe"] = true.into();
+            v["machine"]["enabled"] = true.into();
+            v["focusWallpaper"]["enabled"] = true.into();
+            v["wallpaper"]["enabled"] = true.into();
+            v["appearance"]["ghostty"] = true.into();
+            v["appearance"]["macos"] = false.into();
+            v["agents"]["codexCreds"] = true.into();
+            v["agents"]["askMode"] = true.into();
+            v["updates"]["checkSelf"] = false.into();
+            v["indexBookmarks"] = true.into();
+            v["launchAtLogin"] = false.into();
+            v["terminal"] = "iTerm2".into();
+            v["plugins"]["disabled"] = serde_json::json!([]);
+            v["widgets"] = serde_json::json!({"w":{"K":"v"}});
+            v["links"] = serde_json::json!([{"name":"n","url":"https://n.test"}]);
+            v["shortcuts"] = serde_json::json!({"Cmd+K":"Safari"});
+            v["desktop"]["borders"]["enabled"] = true.into();
+        });
+        assert_eq!(json(&panel_merge(raw, &want).unwrap()), before);
+    }
+
+    #[test]
+    fn panel_merge_never_rearms_setup() {
+        let want = proposed("{}", |v| v["setupPending"] = true.into());
+        assert!(!panel_merge("{}", &want).unwrap().setup_pending);
+    }
+
+    #[test]
+    fn panel_merge_creates_the_tiling_switch_when_the_file_has_no_desktop() {
+        let want = proposed("{}", |v| {
+            v["desktop"] = serde_json::json!({"tiling":{"enabled":true,"managed":true}});
+        });
+        let out = panel_merge("{}", &want).unwrap();
+        assert_eq!(out.desktop, serde_json::json!({"tiling":{"enabled":true}}));
+    }
+
+    #[test]
+    fn panel_merge_refuses_a_malformed_file() {
+        assert!(panel_merge("{ not json", &Config::default()).is_err());
     }
 
     fn link(name: &str) -> Link {
