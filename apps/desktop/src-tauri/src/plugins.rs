@@ -1432,12 +1432,12 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<(), String> {
 
 // ---- install / remove ---------------------------------------------------
 
-/// `git clone --depth 1 <url>` into the plugins dir, validated by its
-/// manifest before it is kept. User-initiated, one request (the same
-/// carve-out as the widget URL install, DECISIONS 2026-08-09). Returns the id.
-pub fn install(url: &str) -> Result<String, String> {
+/// A plugin is code that runs as the user, so its clone is authenticated end
+/// to end: `https://` or ssh (`git@`), never plain `http://`, `git://`,
+/// `file://` or a transport helper (`ext::`). Returns the trimmed URL.
+fn check_git_url(url: &str) -> Result<&str, String> {
     let url = url.trim();
-    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("git@")) {
+    if !(url.starts_with("https://") || url.starts_with("git@")) {
         return Err("a git URL (https://… or git@…)".into());
     }
     if url
@@ -1446,6 +1446,14 @@ pub fn install(url: &str) -> Result<String, String> {
     {
         return Err("bad git URL".into());
     }
+    Ok(url)
+}
+
+/// `git clone --depth 1 <url>` into the plugins dir, validated by its
+/// manifest before it is kept. User-initiated, one request (the same
+/// carve-out as the widget URL install, DECISIONS 2026-08-09). Returns the id.
+pub fn install(url: &str) -> Result<String, String> {
+    let url = check_git_url(url)?;
     let git = crate::deps::locate("git")
         .or_else(|| Some(PathBuf::from("/usr/bin/git")))
         .filter(|p| crate::deps::is_executable(p))
@@ -1638,6 +1646,23 @@ mod tests {
     fn install_rejects_non_git_urls() {
         assert!(install("ftp://x").is_err());
         assert!(install("https://x y").is_err());
+    }
+
+    #[test]
+    fn git_url_must_be_https_or_ssh() {
+        assert_eq!(
+            check_git_url(" https://github.com/a/b "),
+            Ok("https://github.com/a/b")
+        );
+        assert!(check_git_url("git@github.com:a/b.git").is_ok());
+        // Plain http is code fetched in the clear: refused.
+        assert!(check_git_url("http://github.com/a/b").is_err());
+        assert!(check_git_url("HTTP://github.com/a/b").is_err());
+        assert!(check_git_url("git://github.com/a/b").is_err());
+        assert!(check_git_url("ext::sh -c id").is_err());
+        assert!(check_git_url("file:///tmp/x").is_err());
+        assert!(check_git_url("https://x y").is_err());
+        assert!(check_git_url("https://x'y").is_err());
     }
 
     #[test]

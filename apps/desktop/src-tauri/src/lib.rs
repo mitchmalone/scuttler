@@ -1,6 +1,4 @@
-// tauri-nspanel's event macro grammar requires an explicit `-> ()`; the lint can't be
-// scoped to the macro invocation, so it's allowed crate-wide.
-#![allow(clippy::unused_unit)]
+#![allow(clippy::unused_unit)] // tauri-nspanel's event macro needs an explicit `-> ()`; unscopable, so crate-wide
 
 use std::{
     path::PathBuf,

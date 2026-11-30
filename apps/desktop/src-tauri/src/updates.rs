@@ -526,7 +526,16 @@ fn request_approval(jobs: Vec<UpgradeJob>) {
                 .filter_map(|mut job| {
                     let def = SOURCES.iter().find(|def| def.id == job.source)?;
                     let path = root_path(def)?;
-                    job.command = root_command(&job.command, def.binary, &path);
+                    match root_command(&job.command, def.binary, &path) {
+                        Some(command) => job.command = command,
+                        None => {
+                            crate::logbook::breadcrumb(
+                                "updates",
+                                &format!("refused root job: {}", job.command),
+                            );
+                            return None;
+                        }
+                    }
                     Some(job)
                 })
                 .collect();
@@ -586,22 +595,36 @@ fn root_path(def: &SourceDef) -> Option<PathBuf> {
 /// binary runs as `/usr/bin/sudo -n <path> …`: the string the sudoers rule
 /// names, matched byte for byte. Segments that are not the binary are left
 /// alone.
-fn root_command(command: &str, binary: &str, path: &Path) -> String {
+///
+/// The rule allows `mas upgrade *`, so whatever follows `upgrade` runs as
+/// root: a binary segment is rewritten only when it is the bare binary or
+/// `upgrade` followed by App Store ids (`is_mas_id`). Anything else (a flag,
+/// a quoted word, a shell metacharacter) refuses the whole command: `None`.
+fn root_command(command: &str, binary: &str, path: &Path) -> Option<String> {
     let prefix = format!("{binary} ");
     command
         .split(" && ")
         .map(str::trim)
         .map(|seg| {
             if seg == binary {
-                format!("/usr/bin/sudo -n {}", path.display())
+                Some(format!("/usr/bin/sudo -n {}", path.display()))
             } else if let Some(rest) = seg.strip_prefix(&prefix) {
-                format!("/usr/bin/sudo -n {} {rest}", path.display())
+                let mut args = rest.split(' ');
+                let ok = args.next() == Some("upgrade") && args.all(is_mas_id);
+                ok.then(|| format!("/usr/bin/sudo -n {} {rest}", path.display()))
             } else {
-                seg.to_owned()
+                Some(seg.to_owned())
             }
         })
-        .collect::<Vec<_>>()
-        .join(" && ")
+        .collect::<Option<Vec<_>>>()
+        .map(|segs| segs.join(" && "))
+}
+
+/// An App Store id as mas prints and takes it: ASCII digits, nothing else
+/// (so never a flag). Checked where the id enters (`parse_mas`) and again
+/// where it reaches root (`root_command`).
+fn is_mas_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Does the installed sudoers rule name the path this source runs, and is
@@ -1958,6 +1981,9 @@ fn parse_mas(stdout: &str) -> Result<Vec<UpdateItem>, String> {
         }
         let bad = || format!("unparseable mas line: {line}");
         let (id, rest) = line.split_once(' ').ok_or_else(bad)?;
+        if !is_mas_id(id) {
+            return Err(bad());
+        }
         let open = rest.rfind('(').ok_or_else(bad)?;
         let name = rest[..open].trim();
         let inner = rest[open + 1..].trim_end_matches(')').trim();
@@ -1970,7 +1996,7 @@ fn parse_mas(stdout: &str) -> Result<Vec<UpdateItem>, String> {
             installed: installed.trim().to_owned(),
             available: available.trim().to_owned(),
             kind: None,
-            upgrade_command: format!("mas upgrade {}", sh_word(id)),
+            upgrade_command: format!("mas upgrade {id}"),
             dismissed_until: 0,
         });
     }
@@ -2141,22 +2167,57 @@ mod tests {
     fn root_command_rewrites_each_segment_that_is_the_binary() {
         let mas = Path::new("/opt/homebrew/bin/mas");
         assert_eq!(
-            root_command("mas upgrade 1502839586", "mas", mas),
-            "/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 1502839586"
+            root_command("mas upgrade 1502839586", "mas", mas).as_deref(),
+            Some("/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 1502839586")
         );
         assert_eq!(
-            root_command("mas upgrade 1 && mas upgrade 2", "mas", mas),
-            "/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 1 && /usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 2"
+            root_command("mas upgrade 1 && mas upgrade 2", "mas", mas).as_deref(),
+            Some("/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 1 && /usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 2")
         );
         assert_eq!(
-            root_command("mas", "mas", mas),
-            "/usr/bin/sudo -n /opt/homebrew/bin/mas"
+            root_command("mas", "mas", mas).as_deref(),
+            Some("/usr/bin/sudo -n /opt/homebrew/bin/mas")
+        );
+        assert_eq!(
+            root_command("mas upgrade", "mas", mas).as_deref(),
+            Some("/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade")
         );
         // A segment that is some other command is not touched (nor is `masX`).
         assert_eq!(
-            root_command("brew upgrade && mastodon up", "mas", mas),
-            "brew upgrade && mastodon up"
+            root_command("brew upgrade && mastodon up", "mas", mas).as_deref(),
+            Some("brew upgrade && mastodon up")
         );
+    }
+
+    #[test]
+    fn root_command_refuses_anything_but_upgrade_with_numeric_ids() {
+        // The sudoers rule allows `mas upgrade *`: whatever follows `upgrade`
+        // runs as root, so only App Store ids get there.
+        let mas = Path::new("/usr/local/libexec/scuttler/mas");
+        for bad in [
+            "mas upgrade --help",
+            "mas upgrade -1",
+            "mas upgrade 12a",
+            "mas upgrade 1; rm -rf ~",
+            "mas upgrade '1'",
+            "mas install 1",
+            "mas update 1",
+            "mas upgrade 1 && mas upgrade -x",
+        ] {
+            assert_eq!(root_command(bad, "mas", mas), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn mas_ids_are_digits_only() {
+        assert!(is_mas_id("409183694"));
+        assert!(is_mas_id("1"));
+        assert!(!is_mas_id(""));
+        assert!(!is_mas_id("-1"));
+        assert!(!is_mas_id("--force"));
+        assert!(!is_mas_id("12a"));
+        assert!(!is_mas_id("\u{ff11}\u{ff12}")); // full-width digits are not ASCII
+        assert!(!is_mas_id("1 2"));
     }
 
     #[test]
@@ -2350,6 +2411,11 @@ mod tests {
         assert_eq!(out[1].installed, "2.1");
         assert_eq!(out[1].available, "2.2");
         assert!(parse_mas("not a mas line at all").is_err());
+        // The id is the first token and becomes an argument to root's mas:
+        // anything but digits is refused, never quoted through.
+        assert!(parse_mas("-1 Evil (1.0 -> 2.0)").is_err());
+        assert!(parse_mas("--force Evil (1.0 -> 2.0)").is_err());
+        assert!(parse_mas("12a Odd (1.0 -> 2.0)").is_err());
     }
 
     #[test]
