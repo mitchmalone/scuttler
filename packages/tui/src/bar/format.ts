@@ -483,6 +483,35 @@ export function contextTone(pct: number): '' | 'warm' | 'hot' {
   return pct >= 80 ? 'hot' : pct >= 60 ? 'warm' : ''
 }
 
+/**
+ * How a session tile moves (DECISIONS 2026-11-30). Only what is happening
+ * loops: working sweeps a faint accent band across the tile, attention pulses
+ * its warn fill in step with the glyph's breathe. Done (unread) settles once
+ * when it appears and is then still. Read, idle and any state the kit doesn't
+ * know stay put: a card of quiet agents costs no frames. bar.css draws each
+ * with transform/opacity only and drops them all under Reduce Motion.
+ */
+export type TileMotion = 'sweep' | 'pulse' | 'settle'
+
+export function tileMotion(state: string): TileMotion | null {
+  switch (state) {
+    case 'working':
+      return 'sweep'
+    case 'attention':
+      return 'pulse'
+    case 'done':
+      return 'settle'
+    default:
+      return null
+  }
+}
+
+/** The tile's motion as a class suffix (leading space), or '' when still. */
+export function tileMotionClass(state: string): string {
+  const m = tileMotion(state)
+  return m ? ` bar-agenttile-${m}` : ''
+}
+
 /** The tiles to draw and how many the last tile stands for. */
 export function sessionTiles(
   list: AgentSession[],

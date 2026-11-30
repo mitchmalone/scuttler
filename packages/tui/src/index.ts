@@ -140,13 +140,15 @@ export {
   tileStatus,
   tileAge,
   contextTone,
+  tileMotion,
+  tileMotionClass,
   timeLeft,
   toneClass,
   WIDGET_TONES,
   widgetHealth,
   widgetToneClass,
 } from './bar/format'
-export type { CellTone } from './bar/format'
+export type { CellTone, TileMotion } from './bar/format'
 export type {
   AgentSession,
   AwakeBarState,

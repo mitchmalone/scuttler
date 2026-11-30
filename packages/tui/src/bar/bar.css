@@ -1516,6 +1516,105 @@
   color: var(--dim, #7f86a5);
 }
 
+/* Motion (DECISIONS 2026-11-30, `tileMotion` in format.ts). Only what is
+ * happening loops; the card exists only while hovered, so nothing here runs
+ * unless the card is open and a tile is working or needs you. Each moving part
+ * is a pseudo-element or the glyph on its own layer (`will-change`), animating
+ * transform or opacity only, so the compositor runs it and the tile never
+ * repaints per frame (the bar's 2026-11-05 lesson, see the agent glyphs
+ * above). `contain: paint` keeps the band inside its tile and the tile's
+ * paint out of the grid's. The tile's children paint over the layer because
+ * they are positioned after it in tree order. */
+.bar-agenttile.bar-agenttile-sweep,
+.bar-agenttile.bar-agenttile-pulse {
+  position: relative;
+  contain: paint;
+}
+
+.bar-agenttile-sweep > *,
+.bar-agenttile-pulse > * {
+  position: relative;
+}
+
+/* Working: a faint accent band crosses the tile, then rests. */
+.bar-agenttile.bar-agenttile-sweep::before {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 45%;
+  background: linear-gradient(
+    90deg,
+    transparent,
+    color-mix(in srgb, var(--accent, #9db2ff) 14%, transparent),
+    transparent
+  );
+  transform: translateX(-100%);
+  animation: bar-agenttile-sweep 2.8s ease-in-out infinite;
+  will-change: transform;
+  pointer-events: none;
+}
+
+@keyframes bar-agenttile-sweep {
+  0% {
+    transform: translateX(-100%);
+  }
+  60%,
+  100% {
+    transform: translateX(230%);
+  }
+}
+
+/* Needs you: the warn fill dips toward the ground and back, in step with the
+ * glyph's breathe (1.6 s). */
+.bar-agenttile.bar-agenttile-pulse::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--bg, #1c1d2a);
+  opacity: 0;
+  animation: bar-agenttile-pulse 1.6s ease-in-out infinite;
+  will-change: opacity;
+  pointer-events: none;
+}
+
+@keyframes bar-agenttile-pulse {
+  0%,
+  100% {
+    opacity: 0;
+  }
+  50% {
+    opacity: 0.16;
+  }
+}
+
+/* Done, unread: the check settles in once, then the tile is still. */
+.bar-agenttile-settle .bar-agenttile-glyph {
+  animation: bar-agenttile-settle 0.42s ease-out 1 both;
+}
+
+@keyframes bar-agenttile-settle {
+  from {
+    opacity: 0;
+    transform: scale(0.6);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .bar-agenttile.bar-agenttile-sweep::before,
+  .bar-agenttile.bar-agenttile-pulse::before {
+    content: none;
+    animation: none;
+  }
+
+  .bar-agenttile-settle .bar-agenttile-glyph {
+    animation: none;
+  }
+}
+
 .bar-agenttile.bar-agenttile-more {
   cursor: default;
   border-style: dashed;

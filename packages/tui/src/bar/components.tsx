@@ -45,6 +45,7 @@ import {
   sessionHoverKey,
   sessionTiles,
   tileAge,
+  tileMotionClass,
   tileName,
   tileStatus,
   timeLeft,
@@ -397,7 +398,9 @@ export function BarAgents({
  * tile has its state glyph, title, one status line, a neutral age chip and,
  * when known, a context bar that warms at 60 % and heats at 80 %. The footer
  * shows the tile under the pointer: where it is, its clock, and why scuttler
- * thinks so. Exported for the site demo and stories.
+ * thinks so. Tiles move by state (`tileMotion`, DECISIONS 2026-11-30):
+ * working sweeps, attention pulses, done settles once; CSS only, still under
+ * Reduce Motion. Exported for the site demo and stories.
  */
 export function BarAgentSessionCard({
   name,
@@ -431,13 +434,13 @@ export function BarAgentSessionCard({
           <button
             key={a.session}
             type="button"
-            className={`bar-agenttile bar-agenttile-${a.state}`}
+            className={`bar-agenttile bar-agenttile-${a.state}${tileMotionClass(a.state)}`}
             onMouseEnter={() => setPointed(a.session)}
             onMouseLeave={() => setPointed(null)}
             onClick={() => onJump?.(a.session)}
           >
             <span className="bar-agenttile-top">
-              <span className={`bar-agent-${a.state}`}>
+              <span className={`bar-agenttile-glyph bar-agent-${a.state}`}>
                 <AgentStateIcon state={a.state} />
               </span>
               <span className="bar-agenttile-title">{tileName(a)}</span>
