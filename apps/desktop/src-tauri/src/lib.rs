@@ -63,6 +63,8 @@ mod setup;
 mod shortcut;
 mod sleep_override;
 mod sudoers;
+#[cfg(test)]
+mod surface_tests;
 mod sysread;
 mod system_commands;
 mod terminal;
