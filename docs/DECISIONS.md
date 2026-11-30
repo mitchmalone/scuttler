@@ -244,6 +244,49 @@
   action. Favourites or pinning: new storage. Seeding the list with popular apps on a
   cold database: a guess.
 
+### 2026-11-30 · Summon timing: opt-in, stamped on existing events, read by `scripts/timing.sh`
+
+- **Context.** The receipt's "hotkey → panel visible" was 0.32 ms: the Rust
+  `show_and_make_key` call, not what the user sees. Nothing measured the first painted
+  frame, keystroke to results on screen, or Enter to the panel gone.
+- **Decision.** Launched with `SCUTTLER_TIMING=1` (only `scripts/timing.sh --record`
+  does that), Rust stamps its wall clock in epoch ms onto the payloads of the existing
+  `panel-shown` and `panel-hidden` events; the panel (`lib/perf.ts`) measures against
+  them after the next paint (rAF, then a posted message) and sends each sample back as
+  a `timing-sample` event, which `timing.rs` appends to
+  `~/Library/Logs/scuttler-timing.log`. Metrics: `summon` (hotkey → first frame, tagged
+  with how long the panel had been hidden), `keystroke` (first unreported input →
+  results painted), `enter` (Enter → `panel.hide()` returned), and `show` (the native
+  half, logged by Rust). `scripts/timing.sh` prints n / p50 / p95 / max per metric and
+  splits summon into warm (hidden < 10 s) and cold (hidden >= 60 s).
+- **Off means off.** Without the variable the payloads are null, the panel schedules
+  nothing, no listener is registered and the log is never opened; the cost is one
+  cached bool per show/hide. The old always-on `console.log` per keystroke is gone with it.
+- **Not a command.** A JS → Rust event, listened for only when timing is on, carries
+  the samples; the command count stays at 84 (invariant 3).
+- **Clock.** Cross-process numbers compare the webview's `Date.now()` with Rust's
+  `SystemTime`: the same clock, 1 ms resolution. Keystroke stays inside the webview on
+  `performance.now()`.
+
+### 2026-11-30 · The panel's webview is throttled while hidden, never suspended
+
+- **Context.** The panel hides with `orderOut` (tauri-nspanel's `hide`), so WebKit sees
+  the page as hidden. The main window set no `backgroundThrottling`, which leaves
+  WebKit's default inactive scheduling policy, suspend (tauri-utils documents it as the
+  default, and the bar already opts out with `disabled`, bar.rs). A suspended
+  WebContent process has to be resumed before it can process `panel-shown` and paint,
+  which is the first suspect for a slow first frame after the panel sat hidden.
+- **Decision.** `"backgroundThrottling": "throttle"` on the main window: hidden, the
+  page's timers stay throttled but the process is never suspended. No process, window,
+  watcher or cache is added. The panel also drops a non-setup tenant on `panel-hidden`
+  (the next summon dropped it anyway, `summonedMode`), so a hidden Wi-Fi or agents
+  panel stops polling instead of ticking forever in a webview that no longer suspends.
+- **How we know.** `scripts/timing.sh`: cold summon p50/p95 should fall to the warm
+  numbers. If cold is still well above warm, the next step is `disabled` (as the bar);
+  if warm and cold were already equal before this change, revert it. Check
+  `scripts/mem.sh --webkit` too: an unsuspended WebContent process may keep caches it
+  used to drop.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app

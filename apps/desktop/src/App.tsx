@@ -51,7 +51,7 @@ import {
 } from './lib/config'
 import { applyDesktop } from './lib/desktop'
 import { SETUP_PANEL, summonedMode, toastedMode } from './lib/onboarding'
-import { markInput, reportResultsPainted } from './lib/perf'
+import { timer } from './lib/perf'
 import { appearanceOf, applyThemeEverywhere } from './lib/theme'
 import { applyTheme } from './lib/themes'
 import { useAppearancePolicy } from './lib/use-appearance-policy'
@@ -410,7 +410,9 @@ export default function App() {
       .catch(console.error)
 
     const unlisteners = [
-      listen('panel-shown', () => {
+      // The payload is Rust's summon stamp, null unless SCUTTLER_TIMING is set.
+      listen<number | null>('panel-shown', (e) => {
+        timer.summoned(e.payload)
         setRaw('')
         setSelected(0)
         setScriptItems([])
@@ -423,6 +425,13 @@ export default function App() {
         refetchFrecency()
         refetchClips()
         inputRef.current?.focus()
+      }),
+      listen<number | null>('panel-hidden', (e) => {
+        timer.hidden(e.payload)
+        // The next summon drops the tenant anyway; dropping it now unmounts its
+        // polling, which would otherwise keep ticking in the hidden (throttled,
+        // never suspended) webview (DECISIONS 2026-11-30).
+        setPanelMode(summonedMode)
       }),
       listen<string>('toast', (e) => {
         // Fresh slate under the confirmation: whatever was typed before the
@@ -631,7 +640,7 @@ export default function App() {
 
   // Runs after the commit that rendered the new results — the §7 keystroke budget.
   useEffect(() => {
-    reportResultsPainted(rows.length)
+    timer.resultsRendered()
   }, [rows])
 
   const clampedSelection = Math.min(selected, Math.max(rows.length - 1, 0))
@@ -874,6 +883,7 @@ export default function App() {
 
       if (e.key === 'Enter') {
         e.preventDefault()
+        timer.enter()
         if (parsed.mode === 'ask') {
           const prompt = parsed.prompt.trim()
           if (!prompt || askBusy) return
@@ -975,7 +985,7 @@ export default function App() {
       value={raw}
       inputRef={inputRef}
       onChange={(e) => {
-        markInput()
+        timer.input()
         setRaw(e.target.value)
         setSelected(0)
       }}

@@ -229,6 +229,7 @@ Same spirit as the TypeScript rules: strict, minimal, boring.
 | `scripts/dev-install.sh [--build]`          | Run a working-tree build: swap into `/Applications` and relaunch, quietly (no Finder)  |
 | `scripts/release.sh X.Y.Z`                  | The only way to release (see `docs/RELEASING.md`)                                      |
 | `scripts/mem.sh [--watch\|--receipt]`       | Resident memory of the app and its helpers; `--receipt` is the budget number           |
+| `scripts/timing.sh [--record\|--off]`       | Summon, keystroke and Enter p50/p95 from an opt-in `SCUTTLER_TIMING=1` run             |
 
 Local ports: the panel's Vite dev server binds **1420** (HMR 1421), fixed by Tauri (`devUrl`, `strictPort`); the site uses Next's default **3000**. Only one scuttler dev stack runs per machine (the app is a singleton), so no offset.
 
