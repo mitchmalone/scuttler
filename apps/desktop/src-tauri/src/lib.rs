@@ -46,6 +46,7 @@ mod localauth;
 mod logbook;
 mod login_item;
 mod loupe;
+mod open_target;
 mod panel;
 mod permissions;
 mod plugins;

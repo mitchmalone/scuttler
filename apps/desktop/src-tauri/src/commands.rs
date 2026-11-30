@@ -506,8 +506,25 @@ pub fn script_action(app: AppHandle, action: crate::scripts::ScriptAction) -> Cm
     panel::hide(&app);
     match action {
         ScriptAction::Copy(text) => crate::clipboard::set_string(&text),
+        // An http(s) URL, or a file or folder that opening does not run: the value is
+        // a script's, a widget's or a plugin's, never ours (open_target.rs).
         ScriptAction::Open(target) => {
-            Command::new("open").arg(&target).spawn()?;
+            use crate::open_target::OpenTarget;
+            let home = dirs::home_dir();
+            match crate::open_target::resolve(&target, home.as_deref()) {
+                Ok(OpenTarget::Url(url)) => {
+                    Command::new("open").arg(url).spawn()?;
+                }
+                Ok(OpenTarget::Path(path)) => {
+                    Command::new("open").arg(path).spawn()?;
+                }
+                Err(refused) => {
+                    let line = format!("Not opened: {refused}");
+                    crate::logbook::breadcrumb("open", &line);
+                    panel::flash(&app, &line);
+                    return Err(CmdError::Internal(line));
+                }
+            }
         }
         ScriptAction::Settings(page) => crate::settings_window::open_tab(&app, Some(&page))?,
         // Unknown ids are ignored; the scheduler picks the tick up within a second.

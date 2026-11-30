@@ -131,7 +131,8 @@ Every field is optional; `{}` is a valid blank cell.
 - `busy` — `true` while the thing the widget watches is working: the glyph moves (the
   clapperboard's arm claps, any other glyph breathes). Not while the cell needs setup
   or the tick failed; still under reduced motion.
-- `click` — `{"type":"open","value":…}` (URL/file/app via `open`), `{"type":"copy","value":…}`,
+- `click` — `{"type":"open","value":…}` (an `http(s)` URL, or a file or folder that opening
+  does not run, via `open`), `{"type":"copy","value":…}`,
   `{"type":"settings","value":"widgets"}` (scuttler's Settings at a page),
   `{"type":"refresh","value":"<widget id>"}` (tick that widget now),
   `{"type":"none"}` — the scripts action vocabulary.
