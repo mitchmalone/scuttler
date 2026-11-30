@@ -19,8 +19,40 @@ contract, so what scuttler ships is what you get (DECISIONS 2026-08-27).
 **Two runtimes, one rule each.** Everything that touches the world — clocks, files,
 shell-outs, credentials, the network — lives in `service.ts`. Everything a person sees
 lives in `cell.tsx` / `panel.tsx`, built only from kit components, so a plugin looks
-native in every theme and renders identically on www.scuttler.app. The UI never calls
-Tauri; it gets a four-call `host` and nothing else.
+native in every theme and renders identically on www.scuttler.app. The UI is given a
+four-call `host`, and that is all a plugin should use.
+
+**What a plugin can reach.** A plugin is code you run as yourself, like an editor
+extension. It is not sandboxed, and the manifest does not describe its reach:
+
+- `service.ts` is a process under your account. It can do what you can: read your
+  files, use the network, run commands. `permissions` names the macOS privacy classes
+  it touches so scuttler can ask first; it limits nothing else.
+- `cell.tsx` and `panel.tsx` are imported into scuttler's own windows (the bar and the
+  launcher), in the same JavaScript realm as the app. The `host` is the contract, not a
+  wall: UI code can see what its window shows and can call any command that window is
+  allowed to call. For the launcher that includes running a command in your terminal
+  and reading the clipboard history, because the launcher does those things.
+
+What scuttler does enforce (DECISIONS 2026-11-30):
+
+- **A content security policy on every window.** Script loads from the app bundle and
+  from a plugin's built module, nothing else: no inline script, no `eval`, no script
+  from a URL. The UI has no network at all: `fetch`, a remote image, font or
+  stylesheet are refused. Data comes from the service.
+- **Each window calls only its own commands.** The bar can read what it shows and act
+  on a click; it cannot change a setting. The launcher can do what its own screens do,
+  which includes picking a theme and the answers first-launch setup asks for (hotkey,
+  bar, agent monitoring and account limits, theme everywhere, tiling). Writing the
+  rest of the config, installing or removing a plugin, widget or theme, storing a
+  secret and running the setup CLI belong to the Settings window, which never loads
+  plugin code.
+- **`open` opens, it does not run.** `host.open` and an `open` action take an
+  `http(s)` URL or a file or folder; an app, an executable or another URL scheme is
+  refused.
+
+These narrow what UI code can do behind your back. They do not make an untrusted
+plugin safe to install: its service needs none of them.
 
 ## `manifest.json`
 
@@ -201,8 +233,10 @@ plugin written before the fold may still import `@launcharr/tui`; the alias reso
 the app provides its own single instance of each (a plugin directory has no
 `node_modules`; these resolve at load time), so a second React or a second kit never
 loads. Anything else you import must be vendored into the plugin directory, and is
-bundled. No CSS files, no `style` tags, no `invoke`: components and theme tokens are the
-styling, the `host` is the reach.
+bundled. No CSS files, no `style` tags, no `fetch`, no remote images or fonts (the
+window's content security policy refuses all four; React's `style` prop still works),
+and no `invoke`: components and theme tokens are the styling, the `host` is the reach,
+the service is the network.
 
 ```tsx
 import { BarCard, BarCardTitle, BarHoverCell, ICON_PROPS } from '@scuttler/tui'
@@ -302,5 +336,6 @@ fixture isn't finished.
   asks and checks before the service runs — but only for what the manifest declares. An
   undeclared class still works (the string is there) and simply prompts on first use; a
   class not in the list needs its string added to `src-tauri/Info.plist` first.
-- **Trust.** Installing a plugin runs its code, like an editor extension. Read what you
-  install.
+- **Trust.** Installing a plugin runs its code as you, like an editor extension: the
+  service as a process, the UI inside scuttler's windows. Nothing sandboxes either
+  ("What a plugin can reach", above). Read what you install.

@@ -5,6 +5,77 @@
 
 ---
 
+### 2026-11-30 · A content security policy, and each window calls only its own commands
+
+- **Context.** The open-source readiness review (`docs/reviews/2026-11-08-opensource-readiness.md`
+  §4): `csp` was `null` and one capability named every window, so Tauri allowed all 84
+  commands to each. A plugin's `cell.js`/`panel.js` is imported as a `blob:` module
+  into the bar's and the launcher's own realm, where `__TAURI_INTERNALS__` reached
+  `write_config` (every consent toggle), `setup_run`, `hooks_install` and the
+  installers. `script_action` passed an `open` value to `/usr/bin/open` unchecked.
+  PLUGINS.md said "the UI never calls Tauri", which was a convention.
+- **Decision: the policy.** `default-src 'none'; script-src 'self' blob:; style-src
+'self'; img-src 'self' asset: data:; connect-src 'self' ipc:; base-uri 'none';
+form-action 'none'`. `'self'` is the Vite bundle. `blob:` is the plugin loader
+  (`src/plugins/loader.ts`: the plugin's built module and its shared-module shims).
+  `asset:` is the asset protocol, scoped as before to `$APPDATA/icons` and
+  `$APPDATA/thumbs` (app icons, favicons, screenshot and wallpaper thumbnails).
+  `data:` is two inlined SVGs: the About icon (Vite inlines assets under 4 KB) and the
+  theme's checkmark in a CSS variable. `ipc:` is Tauri's command channel; without it
+  every `invoke` falls back to the slower postMessage path. `'self'` under
+  `connect-src` covers Vite's modulepreload polyfill on a WebKit without native
+  support. No font source: the app uses system fonts. No inline script or style, no
+  `eval`, no host: a webview makes no network request, plugin UI included. Tauri
+  serves the header from its own protocol, so `tauri dev` (pages straight from Vite)
+  is not covered; a release build is.
+- **Decision: the split.** Any file under `src-tauri/permissions/` gives the app an ACL
+  manifest, after which Tauri refuses an app command a window's capability does not
+  name. One permission and one capability per window kind: `panel` (`main`), `bar`
+  (`bar-*`), `settings`, `loupe`, each listing exactly the commands that window's code
+  calls. Settings alone holds `write_config`, `setup_run`, `hooks_install`,
+  `plugin_install`/`remove`/`permission_fix`, `widget_install`/`remove`/`tick`/
+  `secret_set`/`secret_keys`/`auth`/`auth_cancel`, `theme_install`/`update`/`remove`,
+  `desktop_install`/`adopt`/`toml`/`corner_radius` and `wallpaper_pick`; it loads no
+  plugin code. `reindex` is registered and granted to no one (nothing calls it).
+- **Decision: one new command, `panel_write_config` (85).** The launcher wrote the whole
+  config from three places: the theme panel, the light/dark policy, first-launch setup.
+  It now sends the same config to a command that re-reads the file and takes only the
+  keys those screens own (`config::panel_merge`): `theme`, the appearance policy,
+  `appearance.everywhere`/`editors`, `hotkey`, `bar.enabled`, `agents.monitor`/`usage`/
+  `claudeCreds`, `desktop.tiling.enabled`, and clearing `setupPending`. A malformed
+  file refuses, as `add_quicklink` does. The write that turns the agents monitor on
+  registers the Claude hook in Rust and reports it, so setup no longer needs
+  `hooks_install`.
+- **Decision: `open`.** An `open` action takes an `http(s)` URL, or an absolute path
+  (`~/` allowed) to an existing file or folder that opening does not run
+  (`open_target.rs`). Refused: other schemes, relative values, app and code bundles,
+  files with an execute bit, launcher types (`.command`, `.terminal`, `.pkg`, `.jar`,
+  `.webloc`, …); a symlink is judged by its target. A refusal is a toast and a log
+  line. SCRIPTS.md used to offer "a URL, file, or app": a script that wants an app
+  launched does it itself.
+- **What this does not do.** It is not a sandbox. A plugin's service runs as the user.
+  Plugin UI shares its window's realm, so it can call whatever that window is granted
+  (the launcher's `run_bang`, `execute`, clipboard history, `plugin_send` to any
+  plugin, including the built-in updates provider's sudoers request, which still ends
+  at Apple's admin dialog) and can drive the window's own screens, setup's answers
+  included. The split takes away the reach no launcher or bar screen has. The exec-bit
+  rule also refuses documents on volumes that mark every file executable (exFAT, some
+  SMB mounts).
+- **Rejected.** Checking the window label inside each command: 21 hand-written guards
+  against one declarative list Tauri enforces before the handler runs. Narrow typed
+  setters (`theme_pick`, `setup_apply`) instead of `panel_write_config`: two commands,
+  and setup's rules (`applySetup`, pure and tested) would move into Rust. Leaving
+  `hooks_install` with the launcher: a write to `~/.claude` any plugin panel could
+  call without the monitor being on. An iframe or a second webview per plugin: the
+  real boundary, and a redesign of the kit's single React instance; its own decision
+  if third-party plugins grow.
+- **Tests.** `surface_tests.rs` reads `tauri.conf.json`, `lib.rs` and the permission
+  files: the policy's sources, every registered command granted somewhere, the
+  settings-only set. `src/window-reach.test.ts` walks each window's imports: an
+  `invoke` without a grant fails, and so does a grant nothing uses. Not proven here:
+  the four windows under the policy in a release build (the live checklist is in the
+  backlog item).
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app
