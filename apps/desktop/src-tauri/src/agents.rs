@@ -111,10 +111,15 @@ pub struct AgentSession {
     /// the card can say why; `None` until the pane has been looked at.
     #[serde(default)]
     pub rule: Option<String>,
-    /// How full the agent's context is, 0–100, when its transcript says
+    /// How full the agent's context is, 0–100, only when its window is known
     /// (Claude only: claude_sessions.rs). None means unknown, not empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_pct: Option<u8>,
+    /// Context tokens used, when the transcript says, window known or not;
+    /// the card shows these raw when `context_pct` is None (DECISIONS
+    /// 2026-11-30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
     /// The session's own name when its agent reports one (Claude's session
     /// file); the card titles a tile with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -982,6 +987,14 @@ const TURN_END_GRACE_SECS: u64 = 30;
 /// disagreed this long; a newer one wins at once.
 const FILE_LAG_SECS: u64 = 5;
 
+/// A transcript's context reading: tokens always, a percentage only when the
+/// window is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Context {
+    tokens: u64,
+    pct: Option<u8>,
+}
+
 /// What Claude says about one of our sessions this tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ClaudeReport {
@@ -993,8 +1006,8 @@ struct ClaudeReport {
     pane: Option<String>,
     /// The transcript's turn verdict.
     tail: Option<crate::claude_sessions::Tail>,
-    /// Context used, 0–100, from the transcript's last usage.
-    context: Option<u8>,
+    /// Context used, from the transcript's last usage.
+    context: Option<Context>,
     /// Claude's name for the session.
     name: Option<String>,
 }
@@ -1058,7 +1071,10 @@ fn claude_reports(sessions: &[AgentSession]) -> Vec<ClaudeReport> {
                 status_at: f.status_at,
                 pane: f.pane.clone(),
                 tail: state.tail,
-                context: state.tokens.map(crate::claude_sessions::context_pct),
+                context: state.tokens.map(|tokens| Context {
+                    tokens,
+                    pct: crate::claude_sessions::context_pct(tokens, state.window),
+                }),
                 name: f.name.clone(),
             }
         })
@@ -1118,9 +1134,12 @@ fn reconcile_claude(sessions: &mut [AgentSession], reports: &[ClaudeReport], now
     for r in reports {
         if let Some(s) = sessions.iter_mut().find(|s| s.session == r.session) {
             changed |= reconcile(s, r, now);
-            if r.context.is_some() && s.context_pct != r.context {
-                s.context_pct = r.context;
-                changed = true;
+            if let Some(c) = r.context {
+                if s.context_tokens != Some(c.tokens) || s.context_pct != c.pct {
+                    s.context_tokens = Some(c.tokens);
+                    s.context_pct = c.pct;
+                    changed = true;
+                }
             }
             if r.name.is_some() && s.name != r.name {
                 s.name = r.name.clone();
@@ -1705,9 +1724,13 @@ mod tests {
     fn context_lands_on_the_session_and_unknown_keeps_the_last() {
         let mut sessions = vec![paned("a", "%1")];
         let mut r = report("a", None, 0, None);
-        r.context = Some(48);
+        r.context = Some(Context {
+            tokens: 480_000,
+            pct: Some(48),
+        });
         assert!(reconcile_claude(&mut sessions, &[r.clone()], 10));
         assert_eq!(sessions[0].context_pct, Some(48));
+        assert_eq!(sessions[0].context_tokens, Some(480_000));
         assert!(
             !reconcile_claude(&mut sessions, &[r.clone()], 11),
             "unchanged"
@@ -1715,6 +1738,16 @@ mod tests {
         r.context = None;
         assert!(!reconcile_claude(&mut sessions, &[r.clone()], 12));
         assert_eq!(sessions[0].context_pct, Some(48));
+        r.context = Some(Context {
+            tokens: 412_000,
+            pct: None,
+        });
+        assert!(reconcile_claude(&mut sessions, &[r.clone()], 12));
+        assert_eq!(
+            sessions[0].context_pct, None,
+            "window unknown: the old percentage goes, tokens stay"
+        );
+        assert_eq!(sessions[0].context_tokens, Some(412_000));
         r.name = Some("Scuttler".into());
         assert!(reconcile_claude(&mut sessions, &[r], 13));
         assert_eq!(sessions[0].name.as_deref(), Some("Scuttler"));

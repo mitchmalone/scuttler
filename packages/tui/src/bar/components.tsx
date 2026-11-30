@@ -35,6 +35,7 @@ import {
   agentStateLabel,
   batteryLook,
   batteryState,
+  contextReading,
   contextTone,
   groupAgents,
   networkKind,
@@ -399,6 +400,36 @@ export function BarAgents({
  * shows the tile under the pointer: where it is, its clock, and why scuttler
  * thinks so. Exported for the site demo and stories.
  */
+/** A tile's context line: a bar and percentage when the window is known,
+ * the raw token count when it isn't, nothing when the transcript hasn't said. */
+function TileContext({ agent }: { agent: AgentSession }) {
+  const reading = contextReading(agent)
+  if (!reading) return null
+  if ('tokens' in reading) {
+    return (
+      <span
+        className="bar-agenttile-ctx"
+        title={`context ${reading.tokens} used`}
+      >
+        <span className="bar-agenttile-ctxlabel">ctx</span>
+        <span className="bar-agenttile-ctxpct">{reading.tokens}</span>
+      </span>
+    )
+  }
+  return (
+    <span
+      className={`bar-agenttile-ctx ${contextTone(reading.pct)}`}
+      title={`context ${reading.pct}% used`}
+    >
+      <span className="bar-agenttile-ctxlabel">ctx</span>
+      <span className="bar-agenttile-ctxbar">
+        <i style={{ width: `${reading.pct}%` }} />
+      </span>
+      <span className="bar-agenttile-ctxpct">{reading.pct}%</span>
+    </span>
+  )
+}
+
 export function BarAgentSessionCard({
   name,
   agents,
@@ -444,18 +475,7 @@ export function BarAgentSessionCard({
               <span className="bar-agenttile-age">{tileAge(a, now)}</span>
             </span>
             <span className="bar-agenttile-status">{tileStatus(a)}</span>
-            {a.contextPct != null && (
-              <span
-                className={`bar-agenttile-ctx ${contextTone(a.contextPct)}`}
-                title={`context ${a.contextPct}% used`}
-              >
-                <span className="bar-agenttile-ctxlabel">ctx</span>
-                <span className="bar-agenttile-ctxbar">
-                  <i style={{ width: `${a.contextPct}%` }} />
-                </span>
-                <span className="bar-agenttile-ctxpct">{a.contextPct}%</span>
-              </span>
-            )}
+            <TileContext agent={a} />
           </button>
         ))}
         {more > 0 && (

@@ -48,7 +48,7 @@ export function agents(): AgentSession[] {
       detail: 'Edit launcher.tsx',
       updatedAt: t - 12,
       stateSince: t - 160,
-      contextPct: 64,
+      contextTokens: 412_000,
       rule: 'seen: session file busy',
     }),
     agent({

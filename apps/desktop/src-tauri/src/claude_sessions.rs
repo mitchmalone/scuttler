@@ -179,26 +179,41 @@ pub enum Tail {
     Open,
 }
 
-/// What a transcript has told us so far: the turn verdict and the context
-/// the last assistant message used (input + cache tokens).
+/// What a transcript has told us so far: the turn verdict, the context the
+/// last assistant message used (input + cache tokens), and the context window
+/// when the session's model id names one.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct TailState {
     pub tail: Option<Tail>,
     pub tokens: Option<u64>,
+    pub window: Option<u64>,
 }
 
-/// Context used, as a percentage of the window. The transcript doesn't name
-/// the window, so it's 200k until the count passes that, then 1M: a 1M
-/// session reads high until it's past 200k (an approximation, documented).
-pub fn context_pct(tokens: u64) -> u8 {
-    let window = if tokens > 200_000 { 1_000_000 } else { 200_000 };
-    (tokens.saturating_mul(100) / window).min(100) as u8
+/// The context window a model id names, when it names one. Only the `[1m]`
+/// suffix does (`claude-opus-5-5[1m]`); a bare id says nothing, because
+/// sessions recorded as a bare `claude-opus-5-5` run well past 200k
+/// (DECISIONS 2026-11-30).
+pub fn window_of(model: &str) -> Option<u64> {
+    model
+        .to_ascii_lowercase()
+        .ends_with("[1m]")
+        .then_some(1_000_000)
 }
 
-/// Fold transcript lines into a tail state: the verdict (`fold_tail`) and the
-/// last real assistant message's context tokens.
+/// Context used, as a percentage of a known window. No window, no
+/// percentage: the card shows raw tokens rather than a guess.
+pub fn context_pct(tokens: u64, window: Option<u64>) -> Option<u8> {
+    let window = window.filter(|w| *w > 0)?;
+    Some((tokens.saturating_mul(100) / window).min(100) as u8)
+}
+
+/// Fold transcript lines into a tail state: the verdict (`fold_tail`), the
+/// last real assistant message's context tokens, and the window its model id
+/// names (`requestedModel`, else `message.model`; the last one named wins, so
+/// `/model` mid-session moves it).
 pub fn fold_state(prev: TailState, lines: &str) -> TailState {
     let mut tokens = prev.tokens;
+    let mut window = prev.window;
     for line in lines.lines() {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
@@ -207,6 +222,14 @@ pub fn fold_state(prev: TailState, lines: &str) -> TailState {
             || v.get("isSidechain").and_then(|b| b.as_bool()) == Some(true)
         {
             continue;
+        }
+        let model = v
+            .get("requestedModel")
+            .and_then(|m| m.as_str())
+            .or_else(|| v.pointer("/message/model").and_then(|m| m.as_str()))
+            .filter(|m| !m.is_empty() && *m != "<synthetic>");
+        if let Some(m) = model {
+            window = window_of(m);
         }
         let Some(usage) = v.pointer("/message/usage") else {
             continue;
@@ -221,6 +244,7 @@ pub fn fold_state(prev: TailState, lines: &str) -> TailState {
     TailState {
         tail: fold_tail(prev.tail, lines),
         tokens,
+        window,
     }
 }
 
@@ -483,10 +507,59 @@ mod tests {
             Some(120_002),
             "kept across lines without usage"
         );
-        assert_eq!(context_pct(120_000), 60);
-        assert_eq!(context_pct(170_000), 85);
-        assert_eq!(context_pct(480_000), 48, "past 200k the window is 1M");
-        assert_eq!(context_pct(5_000_000), 100);
+        assert_eq!(st.window, None, "no model named, no window");
+    }
+
+    #[test]
+    fn the_window_is_named_only_by_a_1m_model_id() {
+        assert_eq!(window_of("claude-opus-5-5[1m]"), Some(1_000_000));
+        assert_eq!(window_of("opus[1M]"), Some(1_000_000));
+        assert_eq!(
+            window_of("claude-opus-5-5"),
+            None,
+            "a bare id says nothing: such sessions run past 200k"
+        );
+        assert_eq!(window_of("<synthetic>"), None);
+        assert_eq!(window_of(""), None);
+    }
+
+    #[test]
+    fn the_last_named_model_sets_the_window() {
+        let said = |requested: Option<&str>, model: &str| {
+            let mut v = serde_json::json!({"type":"assistant","message":{"model":model,
+                "stop_reason":"tool_use","usage":{"input_tokens":1000}}});
+            if let Some(r) = requested {
+                v["requestedModel"] = r.into();
+            }
+            line(v)
+        };
+        let st = fold_state(
+            TailState::default(),
+            &said(Some("claude-opus-5-5[1m]"), "claude-opus-5-5"),
+        );
+        assert_eq!(st.window, Some(1_000_000), "requestedModel wins");
+        let st = fold_state(st, &user("next"));
+        assert_eq!(
+            st.window,
+            Some(1_000_000),
+            "kept across lines without a model"
+        );
+        let st = fold_state(st, &said(None, "claude-sonnet-5-5"));
+        assert_eq!(st.window, None, "/model to a bare id forgets the window");
+        let st = fold_state(st, &said(None, "claude-sonnet-5-5[1m]"));
+        assert_eq!(
+            st.window,
+            Some(1_000_000),
+            "message.model when nothing requested"
+        );
+    }
+
+    #[test]
+    fn a_percentage_only_against_a_known_window() {
+        assert_eq!(context_pct(120_000, Some(1_000_000)), Some(12));
+        assert_eq!(context_pct(5_000_000, Some(1_000_000)), Some(100));
+        assert_eq!(context_pct(120_000, None), None, "never a guessed window");
+        assert_eq!(context_pct(120_000, Some(0)), None);
     }
 
     fn tempdir(name: &str) -> PathBuf {

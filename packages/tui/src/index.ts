@@ -139,6 +139,7 @@ export {
   tileName,
   tileStatus,
   tileAge,
+  contextReading,
   contextTone,
   timeLeft,
   toneClass,

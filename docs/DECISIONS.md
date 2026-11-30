@@ -60,6 +60,28 @@
   undo. Pinning the team id as a constant: the running app's own signature is
   already the root, and a constant would break forks that sign their own builds.
 
+### 2026-11-30 · Agents: context is a percentage only against a known window, else raw tokens
+
+- **Context.** The session card's context bar (2026-11-27) divided the transcript's last
+  input + cache tokens by a guessed window: 200k until the count passed it, then 1M, so
+  a 1M session read up to five times too high below 200k. Looked for a real source on
+  this machine (Claude Code 2.1.x): no transcript line, session file
+  (`sessions/<pid>.json`) or settings field names the window. Assistant lines carry
+  `requestedModel` and `message.model`, but as a bare id (`claude-opus-5-5`,
+  `claude-fable-5-2`) in sessions that ran to 300k-809k tokens, and the settings model
+  was the alias `fable`. The `[1m]` suffix appears only when the user writes it into a
+  model setting, and its absence does not mean 200k. A model-to-window table would be a
+  second guess that goes stale with every model and plan.
+- **Decision.** The window is known only when the last named model id
+  (`requestedModel`, else `message.model`; `<synthetic>` ignored; a later `/model`
+  replaces it) ends in `[1m]`: then 1M (`claude_sessions::window_of`). The snapshot gains
+  `contextTokens` (always, when the transcript has usage) beside `contextPct` (only with
+  a known window; no new command). The tile shows the bar and percentage when it has
+  one, else `ctx 412k tokens` with no bar and no tone (`contextReading`, packages/tui).
+  Never a percentage of a guessed window. Today that means most sessions show raw
+  tokens; when Claude Code records the window or a `[1m]` id, the bar returns with no
+  change here.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app

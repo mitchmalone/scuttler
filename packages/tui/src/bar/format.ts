@@ -483,6 +483,24 @@ export function contextTone(pct: number): '' | 'warm' | 'hot' {
   return pct >= 80 ? 'hot' : pct >= 60 ? 'warm' : ''
 }
 
+/** What a tile's context line shows: a percentage when the window is known,
+ * else the raw token count (never a percentage of a guessed window,
+ * DECISIONS 2026-11-30); null when the transcript hasn't said. */
+export function contextReading(
+  a: AgentSession,
+): { pct: number } | { tokens: string } | null {
+  if (a.contextPct != null) return { pct: a.contextPct }
+  const n = a.contextTokens
+  if (n == null) return null
+  const count =
+    n >= 1e6
+      ? `${(n / 1e6).toFixed(1).replace(/\.0$/, '')}M`
+      : n >= 1e3
+        ? `${Math.round(n / 1e3)}k`
+        : String(n)
+  return { tokens: `${count} tokens` }
+}
+
 /** The tiles to draw and how many the last tile stands for. */
 export function sessionTiles(
   list: AgentSession[],
