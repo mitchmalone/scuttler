@@ -25,6 +25,41 @@
   the one the focus discipline was proven on. Ignoring the `Result`: the one failure
   that breaks invariant 6 would be silent.
 
+### 2026-11-30 · Self-update: GitHub hosts only, the zip is judged before it is expanded, Developer ID is required
+
+- **Context.** The open-source readiness review (2026-11-08, section 4) found the
+  updater sound at its end and loose before it: asset URLs were requested verbatim,
+  redirects followed to any host, `ditto` expanded an unjudged zip into a
+  default-mode directory, and the signature check accepted any Apple certificate for
+  the team. Checking the requirement against the 0.8.8 and 0.9.0 bundles also showed
+  `codesign -R` was handed bare text, which it reads as a file path: run by hand on
+  macOS 27.2 the old argument fails closed ("invalid requirement specification"), so
+  the in-app install was rejecting good releases at its last step.
+- **Decision.** Every request, first hop or redirect, must be `https`, default port,
+  no userinfo, on `api.github.com`, `github.com`, `objects.githubusercontent.com` or
+  `release-assets.githubusercontent.com`; ureq follows nothing itself and each
+  `Location` is checked before the next request. The zip's central directory is read
+  in-process (std only, no new crate) and refused when an entry is absolute, has a
+  `..` component, sits behind a symlink, or is a symlink pointing outside the root;
+  zip64, multi-disk, a trailing comment or a local header naming a different entry
+  are refused too, none of which `ditto -c -k --keepParent` writes. `ditto` then
+  expands into a directory created fresh with mode `0700`, and the tree is walked
+  for the same symlink rule. The requirement is the designated requirement
+  `release.sh`'s Developer ID signing produces: the bundle id, Apple's anchor, the
+  Developer ID CA extension on the intermediate (`…100.6.2.6`), the Developer ID
+  Application extension on the leaf (`…100.6.1.13`) and the running app's team,
+  passed as `=text`.
+- **Open.** Provenance is undecided and Mitch's call: `SHA256SUMS` comes from the
+  same release as the zip, so it proves integrity and nothing about origin. Two
+  options: `gh attestation` (GitHub-signed build provenance, verified against the
+  repo, needs the build or an attest step to run in Actions, where today's build is
+  local), or minisign over `SHA256SUMS` with the public key in the binary (works
+  with the local build, adds key custody and a verifier to the app).
+- **Rejected.** Extracting in-process with a zip crate: a new dependency, and the
+  bundle's modes, symlinks and AppleDouble entries are `ditto`'s own format to
+  undo. Pinning the team id as a constant: the running app's own signature is
+  already the root, and a constant would break forks that sign their own builds.
+
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
 - **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app
