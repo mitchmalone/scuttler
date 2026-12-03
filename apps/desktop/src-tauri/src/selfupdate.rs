@@ -187,6 +187,9 @@ pub fn check() -> UpdateSource {
         admin: None,
         broken: Vec::new(),
         migrations: Vec::new(),
+        superseded: Vec::new(),
+        superseded_error: None,
+        replace_admin: None,
     };
     let Some(id) = identity() else {
         source.error = Some("not an installed, signed build".into());

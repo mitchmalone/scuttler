@@ -1115,8 +1115,9 @@ fn record_error(id: &str, generation: u64, err: &str) {
 /// whose panel refreshes on `{"refresh":true}`, queues an upgrade on
 /// `{"upgrade":"<sourceId>|all"}` (one package with `"item":"<name>"`),
 /// writes or removes the sudoers rule behind the admin dialog on
-/// `{"sudoers":"on"|"off"}` (and with `"then":{"upgrade":…}` runs that
-/// upgrade once the rule is in),
+/// `{"sudoers":"on"|"off"}` (and with `"then":{"upgrade":…}` or
+/// `"then":{"supersede":…}` runs that once the rule is in), replaces or
+/// removes a superseded app on `{"supersede":"<key>"}`,
 /// puts a package aside on `{"dismiss":"<sourceId>","item":…,"hours":24}`
 /// and brings it back on `{"restore":"<sourceId>","item":…}` instead of
 /// talking to a service's stdin. `None` = this native id has no handler for `message`.
@@ -1155,14 +1156,22 @@ fn native_send(
         {
             // infallible: guarded by the match above
             let on = message.get("sudoers").unwrap().as_str().unwrap() == "on";
-            // `then`: the upgrade an "allow" click was for, run once the
-            // rule is in (`{"upgrade": id, "item"?: name}`).
+            // `then`: what an "allow" click was for, run once the rule is
+            // in (`{"upgrade": id, "item"?: name}` or `{"supersede": key}`).
             let then = message.get("then").and_then(|t| {
+                if let Some(key) = t.get("supersede").and_then(|k| k.as_str()) {
+                    return Some(crate::updates::Then::Supersede(key.to_string()));
+                }
                 let source = t.get("upgrade")?.as_str()?.to_string();
                 let item = t.get("item").and_then(|i| i.as_str()).map(String::from);
-                Some((source, item))
+                Some(crate::updates::Then::Upgrade(source, item))
             });
             Some(crate::updates::admin_rule(on, then))
+        }
+        "updates" if message.get("supersede").and_then(|k| k.as_str()).is_some() => {
+            // infallible: guarded by is_some() above
+            let key = message.get("supersede").unwrap().as_str().unwrap();
+            Some(crate::updates::supersede(key))
         }
         "updates"
             if message

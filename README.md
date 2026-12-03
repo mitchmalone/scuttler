@@ -146,7 +146,7 @@ hooks, history and the login item migrate on first launch; nothing to do. Two th
 one-time pick again after the rename, because they are named by the user's own tools: the
 Claude Code theme (`custom:scuttler`) and the root rule (allow admin again, from the App
 Store row or Settings → Machine; it removes the old one and covers the sleep switch and
-App Store updates). Signed releases: [docs/RELEASING.md](docs/RELEASING.md).
+App Store updates and replacements). Signed releases: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Themes
 

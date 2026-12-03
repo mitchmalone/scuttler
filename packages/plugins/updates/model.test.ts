@@ -4,6 +4,8 @@ import {
   type BrokenFormula,
   DECLINED_SHOWN_SECS,
   GROUP_CAP,
+  SUPERSEDED_NOTE,
+  type Superseded,
   type UpdateSource,
   type UpdatesReport,
   type UpgradeRun,
@@ -41,6 +43,12 @@ import {
   rowUpgradeMessage,
   sourceHeadline,
   sourceLine,
+  supersedeMessage,
+  supersededAction,
+  supersededDetail,
+  supersededStatus,
+  supersededStatusLabel,
+  supersededTitle,
   totalDismissed,
   totalUpdates,
   upgradeBusy,
@@ -834,6 +842,302 @@ describe('updates model', () => {
         recent: [finished],
       })
       expect(upgradeStatus(later, 'brew', 'gcc')).toBe('idle')
+    })
+  })
+
+  describe('superseded apps', () => {
+    const pages: Superseded = {
+      key: 'Pages 14.5',
+      name: 'Pages',
+      oldId: 409201541,
+      oldVersion: '14.5',
+      newName: 'Pages',
+      newId: 361309726,
+      newVersion: '16.0',
+      action: 'remove',
+      paid: false,
+      path: '/Applications/Pages.app',
+      bundleId: 'com.apple.iWork.Pages',
+      running: false,
+      command: 'sudo mas uninstall 409201541',
+    }
+    const keynote: Superseded = {
+      ...pages,
+      key: 'Keynote 14.5',
+      name: 'Keynote',
+      oldId: 409183694,
+      newName: 'Keynote',
+      newId: 361285480,
+      action: 'switch',
+      path: '/Applications/Keynote.app',
+      command: 'sudo mas install 361285480 && sudo mas uninstall 409183694',
+    }
+    const beta: Superseded = {
+      key: 'Xcode-beta 27.0',
+      name: 'Xcode-beta',
+      oldId: null,
+      oldVersion: '27.0',
+      newName: 'Xcode',
+      newId: 497799835,
+      newVersion: '27.2',
+      action: 'trash',
+      paid: false,
+      path: '/Applications/Xcode-beta.app',
+      bundleId: 'com.apple.dt.Xcode',
+      running: false,
+      command: "open -R '/Applications/Xcode-beta.app'",
+    }
+    const mas = (overrides: Partial<UpdateSource> = {}): UpdateSource => ({
+      ...masSource,
+      admin: 'ready',
+      replaceAdmin: 'ready',
+      superseded: [keynote, pages, beta],
+      ...overrides,
+    })
+    const switching = (overrides: Partial<UpgradeRun> = {}): UpgradeRun =>
+      run({
+        source: 'superseded',
+        item: 'Keynote 14.5',
+        command: 'sudo -n mas install …',
+        ...overrides,
+      })
+
+    it('says which version replaces which, naming the old app when it differs', () => {
+      expect(supersededTitle(pages)).toBe('Pages 16.0 replaces 14.5')
+      expect(supersededTitle(beta)).toBe('Xcode 27.2 replaces Xcode-beta 27.0')
+    })
+
+    it('lists them as rows of their own after the App Store group', () => {
+      const rows = ledgerRows(report({ sources: [brewSource, mas()] }))
+      expect(rows.map((r) => r.kind)).toEqual([
+        'band',
+        'item',
+        'item',
+        'item',
+        'band',
+        'item',
+        'superseded',
+        'superseded',
+        'superseded',
+      ])
+      expect(rows.slice(6).every(rowSelectable)).toBe(true)
+    })
+
+    it('shows them under an App Store that is otherwise up to date', () => {
+      const rows = ledgerRows(report({ sources: [mas({ items: [] })] }))
+      expect(rows.map((r) => r.kind)).toEqual([
+        'clean',
+        'superseded',
+        'superseded',
+        'superseded',
+      ])
+    })
+
+    it('leaves the counts, the cell and upgrade-everything alone', () => {
+      const with_ = report({ sources: [mas({ items: [] })] })
+      const without = report({ sources: [{ ...masSource, items: [] }] })
+      expect(totalUpdates(with_)).toBe(0)
+      expect(headline(with_)).toBe(headline(without))
+      expect(cellVisible(with_)).toBe(false)
+      expect(cellTone(with_)).toBe('normal')
+      expect(sourceLine(mas({ items: [] }))).toBe('App Store · up to date')
+      // The group's own upgrade-all and a package's ↵ send what they did.
+      const rows = ledgerRows(report({ sources: [mas()] }))
+      expect(rowUpgradeMessage(rows[0]!)).toEqual({ upgrade: 'mas' })
+      expect(rowUpgradeMessage(rows[1]!)).toEqual({
+        upgrade: 'mas',
+        item: 'Xcode',
+      })
+    })
+
+    it('sends one supersede message per row, by key, and copies the manual command', () => {
+      const rows = ledgerRows(report({ sources: [mas()] })).filter(
+        (r) => r.kind === 'superseded',
+      )
+      expect(rows.map(rowUpgradeMessage)).toEqual([
+        { supersede: 'Keynote 14.5' },
+        { supersede: 'Pages 14.5' },
+        { supersede: 'Xcode-beta 27.0' },
+      ])
+      expect(rows.map(rowCommand)).toEqual([
+        keynote.command,
+        pages.command,
+        beta.command,
+      ])
+      expect(rows.map(rowDismissMessage)).toEqual([null, null, null])
+    })
+
+    it('labels the one action by what it does', () => {
+      expect(supersededAction(mas(), keynote)).toBe('switch')
+      expect(supersededAction(mas(), pages)).toBe('remove 14.5')
+      expect(supersededAction(mas(), beta)).toBe('move to Trash')
+    })
+
+    it('says what will happen, and that preferences may not carry over', () => {
+      const r = report({ sources: [mas()] })
+      expect(supersededDetail(r, mas(), keynote)).toEqual({
+        text: `installs 16.0, then removes 14.5 · ${SUPERSEDED_NOTE}`,
+        tone: 'normal',
+      })
+      expect(supersededDetail(r, mas(), pages)).toEqual({
+        text: `16.0 is installed; removes 14.5 · ${SUPERSEDED_NOTE}`,
+        tone: 'normal',
+      })
+      expect(SUPERSEDED_NOTE).toMatch(/preferences may not carry over/)
+      expect(SUPERSEDED_NOTE).toMatch(/documents are unaffected/)
+      expect(supersededDetail(r, mas(), beta)).toEqual({
+        text: 'moves Xcode-beta 27.0 to the Trash · nothing to install',
+        tone: 'normal',
+      })
+    })
+
+    it('asks the user to quit a running old app and still sends the same message', () => {
+      const open = { ...pages, running: true }
+      const source = mas({ superseded: [open] })
+      const r = report({ sources: [source] })
+      expect(supersededDetail(r, source, open)).toEqual({
+        text: 'Pages 14.5 is open · quit it, then ↵ again',
+        tone: 'error',
+      })
+      // Rust looks again on every press; the row never offers to quit it.
+      expect(supersedeMessage(source, open)).toEqual({
+        supersede: 'Pages 14.5',
+      })
+      expect(supersededAction(source, open)).toBe('remove 14.5')
+    })
+
+    it('asks for admin once more when the rule predates replacing', () => {
+      const source = mas({ replaceAdmin: 'needsRule' })
+      const r = report({ sources: [source] })
+      expect(needsRule(source)).toBe(false)
+      expect(supersededAction(source, pages)).toBe('allow')
+      expect(supersededDetail(r, source, pages).text).toBe(
+        'needs admin once more, to replace apps · ↵ asks for your Mac password',
+      )
+      expect(supersedeMessage(source, pages)).toEqual({
+        sudoers: 'on',
+        then: { supersede: 'Pages 14.5' },
+      })
+      // The Trash needs no root: no rule, no dialog.
+      expect(supersededAction(source, beta)).toBe('move to Trash')
+      expect(supersedeMessage(source, beta)).toEqual({
+        supersede: 'Xcode-beta 27.0',
+      })
+      // Updates under the old rule upgrade as they did.
+      const rows = ledgerRows(r)
+      expect(rowUpgradeMessage(rows[1]!)).toEqual({
+        upgrade: 'mas',
+        item: 'Xcode',
+      })
+    })
+
+    it('never tries to get a paid replacement, and says to buy it first', () => {
+      const paid = { ...keynote, paid: true }
+      const source = mas({ superseded: [paid] })
+      expect(
+        supersededDetail(report({ sources: [source] }), source, paid).text,
+      ).toBe(
+        '16.0 is a paid app: buy it in the App Store, then ↵ installs it and removes 14.5',
+      )
+    })
+
+    it('follows its own job through the runner without touching the App Store band', () => {
+      const queued = report({
+        sources: [mas()],
+        queue: [{ source: 'superseded', item: 'Keynote 14.5', command: '' }],
+      })
+      expect(supersededStatus(queued, keynote)).toBe('queued')
+      expect(supersededStatus(queued, pages)).toBe('idle')
+      const running = report({ sources: [mas()], upgrade: switching() })
+      expect(supersededStatus(running, keynote)).toBe('running')
+      expect(supersededStatusLabel(keynote, 'running')).toBe('replacing…')
+      expect(supersededStatusLabel(pages, 'running')).toBe('removing…')
+      expect(supersededStatusLabel(keynote, 'done')).toBe('replaced')
+      expect(supersededStatusLabel(pages, 'done')).toBe('removed')
+      expect(upgradeStatus(running, 'mas')).toBe('idle')
+      expect(upgradeStatus(running, 'mas', 'Xcode')).toBe('idle')
+      expect(upgradeLine(running, switching(), T + 12)).toBe(
+        'replacing Keynote 14.5 · 12s',
+      )
+      expect(
+        upgradeLine(
+          running,
+          switching({ finishedAt: T + 63, exitCode: 0 }),
+          T + 70,
+        ),
+      ).toBe('Keynote 14.5 replaced · 1 min 3s')
+    })
+
+    it('says the old app was left in place when the switch fails', () => {
+      const failed = switching({
+        finishedAt: T + 60,
+        exitCode: 1,
+        tail: [
+          'App Store app 361285480 is not installed: 409183694 left in place',
+        ],
+      })
+      const r = report({ sources: [mas()], recent: [failed] })
+      expect(supersededStatus(r, keynote)).toBe('failed')
+      expect(supersededDetail(r, mas(), keynote)).toEqual({
+        text: 'App Store app 361285480 is not installed: 409183694 left in place · Keynote 14.5 is still installed',
+        tone: 'error',
+      })
+      expect(upgradeLine(r, failed, T + 70)).toBe(
+        'replacing Keynote 14.5 failed · exit 1',
+      )
+      expect(
+        upgradeLine(r, switching({ finishedAt: T + 5, cancelled: true }), T),
+      ).toBe('replacing Keynote 14.5 cancelled')
+    })
+
+    it('reads done only until the re-check, then is a plain row again', () => {
+      const finished = switching({ finishedAt: T + 60, exitCode: 0 })
+      expect(
+        supersededStatus(
+          report({ sources: [mas()], recent: [finished] }),
+          keynote,
+        ),
+      ).toBe('done')
+      expect(
+        supersededStatus(
+          report({
+            sources: [mas({ checkedAt: T + 61 })],
+            recent: [finished],
+          }),
+          keynote,
+        ),
+      ).toBe('idle')
+    })
+
+    it('shows why the Trash refused', () => {
+      const stuck = {
+        ...beta,
+        error: 'could not move it to the Trash: you don’t have permission',
+      }
+      const source = mas({ superseded: [stuck] })
+      expect(
+        supersededDetail(report({ sources: [source] }), source, stuck),
+      ).toEqual({ text: stuck.error, tone: 'error' })
+    })
+
+    it('reports a failed lookup as a line that cannot be activated', () => {
+      const source = mas({
+        superseded: [pages],
+        supersededError: 'App Store lookup failed: HTTP 503',
+      })
+      const rows = ledgerRows(report({ sources: [source] }))
+      const last = rows.at(-1)!
+      expect(last).toMatchObject({
+        kind: 'supersededError',
+        error: 'App Store lookup failed: HTTP 503',
+      })
+      expect(rowSelectable(last)).toBe(false)
+      expect(rowUpgradeMessage(last)).toBeNull()
+      // It shows without any superseded app too: fail-visible.
+      const alone = ledgerRows(
+        report({ sources: [mas({ superseded: [], supersededError: 'x' })] }),
+      )
+      expect(alone.at(-1)!.kind).toBe('supersededError')
     })
   })
 })

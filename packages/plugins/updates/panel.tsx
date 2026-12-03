@@ -10,6 +10,8 @@ import {
   Fingerprint,
   Loader,
   Package,
+  Replace,
+  Trash2,
   Unlink,
 } from 'lucide-react'
 import type { KeyboardEvent, ReactNode } from 'react'
@@ -48,6 +50,11 @@ import {
   rowDismissMessage,
   rowSelectable,
   rowUpgradeMessage,
+  supersededAction,
+  supersededDetail,
+  supersededStatus,
+  supersededStatusLabel,
+  supersededTitle,
   totalUpdates,
   upgradeBusy,
   upgradeFailed,
@@ -217,7 +224,9 @@ function Band({
  * failed row offers it as a button) and brings a dismissed one back — those
  * close their group as dim rows, `↵` restores — `t` hands the selected row
  * to the terminal (a tty for sudo), `c` copies its command, `r` re-checks,
- * Esc closes.
+ * Esc closes. A superseded app (a newer app under a new App Store id took
+ * its place) follows the App Store group as a row of its own with one
+ * labelled `↵`; `u`, `a`, `d` and `t` do nothing on it.
  */
 export default function UpdatesPanel({
   state,
@@ -243,6 +252,11 @@ export default function UpdatesPanel({
     // Removing links under a running brew is refused in Rust too.
     if ((row.kind === 'broken' || row.kind === 'migrate') && upgradeBusy(state))
       return
+    // A second press while its own job waits or runs changes nothing.
+    if (row.kind === 'superseded' && state) {
+      const status = supersededStatus(state, row.entry)
+      if (status === 'queued' || status === 'running') return
+    }
     const message = rowUpgradeMessage(row)
     if (message) host.send(message)
   }
@@ -308,14 +322,20 @@ export default function UpdatesPanel({
       if (total > 0) host.send({ upgrade: UPDATES_ALL })
     } else if (e.key === 'u') {
       e.preventDefault()
-      if (selectedRow?.kind !== 'broken') upgradeGroup(selectedRow?.source)
+      // A superseded row is not part of its group's upgrade.
+      if (selectedRow?.kind !== 'broken' && selectedRow?.kind !== 'superseded')
+        upgradeGroup(selectedRow?.source)
     } else if (e.key === 'd') {
       e.preventDefault()
       const message = selectedRow && rowDismissMessage(selectedRow)
       if (message) host.send(message)
     } else if (e.key === 't') {
       e.preventDefault()
-      if (selectedRow && selectedRow.kind !== 'broken') {
+      if (
+        selectedRow &&
+        selectedRow.kind !== 'broken' &&
+        selectedRow.kind !== 'superseded'
+      ) {
         host.send({
           upgradeInTerminal: selectedRow.source.id,
           ...(selectedRow.kind === 'item' || selectedRow.kind === 'dismissed'
@@ -338,13 +358,15 @@ export default function UpdatesPanel({
       label:
         selectedRow?.kind === 'migrate'
           ? 'migrate'
-          : selectedRow?.kind === 'broken'
-            ? BROKEN_ACTION[selectedRow.group.class]
-            : selectedRow && needsRule(selectedRow.source)
-              ? 'allow'
-              : busy
-                ? 'queue'
-                : 'upgrade',
+          : selectedRow?.kind === 'superseded'
+            ? supersededAction(selectedRow.source, selectedRow.entry)
+            : selectedRow?.kind === 'broken'
+              ? BROKEN_ACTION[selectedRow.group.class]
+              : selectedRow && needsRule(selectedRow.source)
+                ? 'allow'
+                : busy
+                  ? 'queue'
+                  : 'upgrade',
     },
     { keys: 'u', label: 'group' },
     { keys: 'a', label: 'all' },
@@ -370,9 +392,14 @@ export default function UpdatesPanel({
     rows: { row: PanelRow; i: number }[]
   }[] = []
   rows.forEach((row, i) => {
-    // The fix rows sit above every source, in a group of their own.
+    // The fix rows sit above every source, in a group of their own; so do
+    // a source's superseded apps, after it.
     const id =
-      row.kind === 'broken' || row.kind === 'migrate' ? row.kind : row.source.id
+      row.kind === 'broken' || row.kind === 'migrate'
+        ? row.kind
+        : row.kind === 'superseded' || row.kind === 'supersededError'
+          ? `superseded-${row.source.id}`
+          : row.source.id
     const last = groups[groups.length - 1]
     if (last && last.id === id) last.rows.push({ row, i })
     else groups.push({ id, source: row.source, rows: [{ row, i }] })
@@ -392,9 +419,14 @@ export default function UpdatesPanel({
             ? ` · ${state.queue.length} queued`
             : ''
         }`
-      : failed
-        ? 't to retry in the terminal'
-        : run?.command
+      : run?.source === 'superseded'
+        ? // Its command is a script, and `t` does not apply to it.
+          failed
+          ? 'the old app was left in place'
+          : 'the old app is removed last'
+        : failed
+          ? 't to retry in the terminal'
+          : run?.command
 
   return (
     <Panel
@@ -615,6 +647,64 @@ export default function UpdatesPanel({
                     selected={selected}
                     onHover={hover}
                     onClick={click}
+                  />
+                )
+              case 'superseded': {
+                const status = supersededStatus(state, row.entry)
+                const detail = supersededDetail(state, row.source, row.entry)
+                const waiting = status === 'queued' || status === 'running'
+                return (
+                  <ListRow
+                    key={`superseded-${row.entry.key}`}
+                    icon={
+                      status === 'running' ? (
+                        <Loader {...ICON} className="tui-updates-spin" />
+                      ) : status === 'queued' ? (
+                        <CircleDashed {...ICON} />
+                      ) : row.entry.action === 'trash' ? (
+                        <Trash2 {...ICON} />
+                      ) : (
+                        <Replace {...ICON} />
+                      )
+                    }
+                    label={supersededTitle(row.entry)}
+                    sub={
+                      detail.tone === 'error' ? (
+                        <span className="tui-updates-error">{detail.text}</span>
+                      ) : (
+                        detail.text
+                      )
+                    }
+                    right={
+                      <span className="tui-updates-right">
+                        {status !== 'idle' && (
+                          <span
+                            className={`tui-updates-status tui-updates-${status}`}
+                          >
+                            {supersededStatusLabel(row.entry, status)}
+                          </span>
+                        )}
+                        {!waiting && status !== 'done' && (
+                          <Button keyHint="↵" onClick={click}>
+                            {supersededAction(row.source, row.entry)}
+                          </Button>
+                        )}
+                      </span>
+                    }
+                    selected={selected}
+                    onHover={hover}
+                    onClick={click}
+                  />
+                )
+              }
+              case 'supersededError':
+                return (
+                  <ListRow
+                    key={`superseded-error-${row.source.id}`}
+                    dim
+                    icon={<AlertTriangle {...ICON} />}
+                    label="could not check for replaced apps"
+                    sub={row.error}
                   />
                 )
               case 'more':
