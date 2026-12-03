@@ -80,7 +80,12 @@ a hold is armed (DECISIONS 2026-10-01); and `upgrade`/`update` on
 `/usr/local/libexec/scuttler/mas`, a root-owned copy of the mas on this Mac that the
 same step makes, so the updates panel can upgrade App Store apps — mas 7 requires root —
 after the system approval sheet (Touch ID, Apple Watch or password; DECISIONS
-2026-11-06). The copy, not Homebrew's path: sudo checks the path, not its owner, and a
+2026-11-06); and `install`, `get` and `uninstall` on the same copy, each with exactly
+one App Store id (nine or ten digits, spelled `[0-9]…` rather than `*`, so no option
+such as `--all` or `--force` fits), so the panel can replace an app a newer one has
+superseded: install the new id, confirm it is there, then uninstall the old (DECISIONS
+2026-12-03). A rule written before that date still upgrades; `status` reports it as
+"differs", and allowing admin once more widens it. The copy, not Homebrew's path: sudo checks the path, not its owner, and a
 user-writable path in a NOPASSWD rule is root for anything running as you (DECISIONS
 2026-11-08). The app only ever runs `sudo -n`: without the rule it asks nothing, awake
 holds on power assertions alone and the App Store row says it needs admin once. The

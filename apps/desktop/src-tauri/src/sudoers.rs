@@ -65,13 +65,13 @@ echo "rule removed"
 /// and where it comes off.
 pub fn prompt(mas: Option<&Path>) -> String {
     let allows = match mas {
-        Some(_) => "exactly two things: switching macOS sleep off while an awake hold runs (pmset), and App Store updates through a root-owned copy of mas that this step makes",
+        Some(_) => "exactly two things: switching macOS sleep off while an awake hold runs (pmset), and updating or replacing App Store apps (upgrade, install, uninstall) through a root-owned copy of mas that this step makes",
         None => "exactly one thing: switching macOS sleep off while an awake hold runs (pmset). App Store updates join it once mas is installed",
     };
     format!(
         "Let scuttler keep your Mac awake and update App Store apps.\n\n\
          This writes one rule to /etc/sudoers.d/scuttler allowing {allows}. \
-         Each App Store update still asks for Touch ID first. \
+         Each App Store update or replacement still asks for Touch ID first. \
          Remove it any time in Settings → Machine."
     )
 }
@@ -85,8 +85,12 @@ pub fn valid_user(user: &str) -> bool {
 }
 
 /// The rule, byte for byte what `sc_sudoers_rule` writes (`sudoers.zsh`):
-/// the two pmset commands, and with `mas` the four mas forms at the
-/// root-owned copy, for `user`, no password.
+/// the two pmset commands, and with `mas` the mas forms at the root-owned
+/// copy, for `user`, no password: `upgrade`/`update` (DECISIONS 2026-11-06),
+/// and `install`, `get` and `uninstall` of exactly one App Store id each
+/// (DECISIONS 2026-12-03). The id is spelled as nine or ten `[0-9]`, not
+/// `*`: sudo's `*` runs across arguments, so `uninstall *` would also be
+/// `uninstall --all`.
 pub fn rule_text(user: &str, mas: bool) -> String {
     let mut out = String::from(
         "# Written by `scuttler sudoers on`; `scuttler sudoers off` removes it.\n\
@@ -99,10 +103,16 @@ pub fn rule_text(user: &str, mas: bool) -> String {
              # asks for Touch ID, Apple Watch or your password before each run. The path is\n\
              # scuttler's root-owned copy of mas, not Homebrew's: a user-writable path in a\n\
              # NOPASSWD rule would be root for anything running as you.\n\
-             Cmnd_Alias SCUTTLER_UPDATES = {m} upgrade, {m} upgrade *, {m} update, {m} update *\n",
-            m = MAS_COPY
+             Cmnd_Alias SCUTTLER_UPDATES = {m} upgrade, {m} upgrade *, {m} update, {m} update *\n\
+             # Lets the updates panel replace a superseded App Store app: install (or get)\n\
+             # the new one, then uninstall the old one, after the same approval. Exactly\n\
+             # one App Store id per command, nine or ten digits, and no options.\n\
+             Cmnd_Alias SCUTTLER_REPLACE = {m} install {d9}, {m} install {d10}, {m} get {d9}, {m} get {d10}, {m} uninstall {d9}, {m} uninstall {d10}\n",
+            m = MAS_COPY,
+            d9 = "[0-9]".repeat(9),
+            d10 = "[0-9]".repeat(10),
         ));
-        "SCUTTLER_SLEEP, SCUTTLER_UPDATES"
+        "SCUTTLER_SLEEP, SCUTTLER_UPDATES, SCUTTLER_REPLACE"
     } else {
         out.push_str(
             "# mas was not installed when this was written; rerun `scuttler sudoers on` after installing it.\n",
@@ -240,10 +250,43 @@ mod tests {
             "/usr/local/libexec/scuttler/mas update, /usr/local/libexec/scuttler/mas update *"
         ));
         assert!(!rule.contains("/opt/homebrew"));
-        assert!(rule.ends_with("mitch ALL=(root) NOPASSWD: SCUTTLER_SLEEP, SCUTTLER_UPDATES\n"));
+        assert!(rule.ends_with(
+            "mitch ALL=(root) NOPASSWD: SCUTTLER_SLEEP, SCUTTLER_UPDATES, SCUTTLER_REPLACE\n"
+        ));
         let rule = rule_text("mitch", false);
         assert!(rule.contains("rerun"));
         assert!(rule.ends_with("mitch ALL=(root) NOPASSWD: SCUTTLER_SLEEP\n"));
+    }
+
+    /// Replacing a superseded app: install, get and uninstall, each with one
+    /// App Store id of nine or ten digits and nothing else. No `*` on those
+    /// lines: `uninstall *` would grant `uninstall --all`.
+    #[test]
+    fn replace_commands_take_one_numeric_id_and_no_options() {
+        let rule = rule_text("mitch", true);
+        let line = rule
+            .lines()
+            .find(|l| l.starts_with("Cmnd_Alias SCUTTLER_REPLACE = "))
+            .expect("the replace alias");
+        let commands: Vec<&str> = line["Cmnd_Alias SCUTTLER_REPLACE = ".len()..]
+            .split(", ")
+            .collect();
+        let d9 = "[0-9]".repeat(9);
+        let d10 = "[0-9]".repeat(10);
+        let want: Vec<String> = ["install", "get", "uninstall"]
+            .iter()
+            .flat_map(|verb| {
+                [
+                    format!("{MAS_COPY} {verb} {d9}"),
+                    format!("{MAS_COPY} {verb} {d10}"),
+                ]
+            })
+            .collect();
+        assert_eq!(commands, want);
+        assert!(!line.contains('*'));
+        assert!(!line.contains("--"));
+        // Without mas there is nothing to replace with.
+        assert!(!rule_text("mitch", false).contains("SCUTTLER_REPLACE"));
     }
 
     /// The CLI writes the same bytes: `sudoers status` compares the file to
@@ -359,6 +402,7 @@ mod tests {
         let p = prompt(Some(Path::new("/x/mas")));
         assert!(p.contains("/etc/sudoers.d/scuttler"));
         assert!(p.contains("root-owned copy of mas"));
+        assert!(p.contains("upgrade, install, uninstall"));
         assert!(p.contains("pmset"));
         assert!(p.contains("Touch ID"));
         assert!(p.contains("Settings → Machine"));

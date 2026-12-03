@@ -11,6 +11,7 @@ use tauri_plugin_global_shortcut::ShortcutState;
 
 mod activation;
 mod agents;
+mod app_bundles;
 mod appearance;
 mod ask;
 mod audio;
@@ -62,6 +63,7 @@ mod setup;
 mod shortcut;
 mod sleep_override;
 mod sudoers;
+mod superseded;
 #[cfg(test)]
 mod surface_tests;
 mod sysread;

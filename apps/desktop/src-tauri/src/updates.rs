@@ -8,7 +8,10 @@
 //! package manager doing what it already does on `brew outdated` — no
 //! request scuttler makes on its own behalf (DECISIONS 2026-09-04) — with one
 //! exception since 2026-09-16: the `scuttler` source (selfupdate.rs) reads the
-//! public GitHub Releases feed, sending nothing about the user.
+//! public GitHub Releases feed, sending nothing about the user. And one more
+//! since 2026-12-03: the App Store row asks Apple's lookup which installed
+//! apps were replaced by a new app (superseded.rs), sending their App Store
+//! ids and nothing else, once a day, on its own thread.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Read};
@@ -21,6 +24,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+use crate::superseded::{self, Action, Superseded};
 
 /// Each source is re-checked on its own interval: `CHEAP` for a check that
 /// finishes in well under a second, `SLOW` (the ceiling) for one that costs
@@ -44,7 +49,7 @@ const ROOT_UPGRADE_STALL: Duration = Duration::from_secs(3 * 60 * 60);
 
 /// How long `source`'s upgrade may stay silent before it counts as stalled.
 fn stall_for(source: &str) -> Duration {
-    if is_root(source) {
+    if is_root(source) || source == superseded::SOURCE_ID {
         ROOT_UPGRADE_STALL
     } else {
         UPGRADE_STALL
@@ -191,6 +196,22 @@ pub struct UpdateSource {
     /// until each is migrated (`brew migrate <from>`). Absent when none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub migrations: Vec<Migration>,
+    /// App Store only: installed apps a newer app has replaced
+    /// (superseded.rs). Rows of their own, one action each; never counted
+    /// with `items` and never part of "upgrade everything". Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superseded: Vec<Superseded>,
+    /// App Store only: why the look for superseded apps came up short (the
+    /// App Store lookup failed, `mas list` did); the rows found without it
+    /// still show. Absent while healthy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_error: Option<String>,
+    /// App Store only: whether the sudoers rule also allows replacing an app
+    /// (`install`, `get`, `uninstall`). A rule written before 2026-12-03
+    /// upgrades and no more: `admin` stays `Ready`, this is `NeedsRule`, and
+    /// a superseded row offers the admin dialog once more to widen it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_admin: Option<AdminAccess>,
 }
 
 /// A formula Homebrew renamed and wants migrated before it will check
@@ -452,7 +473,8 @@ pub fn upgrade(source: &str, item: Option<&str>) -> Result<(), String> {
         );
     }
     if !ready.is_empty() {
-        request_approval(ready);
+        let reason = approval_reason(&ready);
+        request_approval(ready, reason);
     }
     Ok(())
 }
@@ -475,6 +497,10 @@ fn recheck_admin() {
             if let Some(def) = SOURCES.iter().find(|d| d.id == source.id && d.root) {
                 source.admin =
                     Some(root_path(def).map_or(AdminAccess::NeedsRule, |p| admin_access(&p)));
+                if def.id == MAS {
+                    source.replace_admin =
+                        Some(replace_access(Path::new(crate::sudoers::MAS_COPY)));
+                }
             }
         }
     }
@@ -496,11 +522,20 @@ fn admin_access_of(source: &str) -> Option<AdminAccess> {
 /// Put the approval sheet up for `jobs` (all root, all ruled) on its own
 /// thread; yes queues them as `root_command`s, no leaves a `Declined` for
 /// the panel. One sheet at a time: a click while one is up is ignored.
-fn request_approval(jobs: Vec<UpgradeJob>) {
+/// `reason` is the sheet's line, in Apple's template ("scuttler is trying
+/// to …"). A superseded job's command is already spelled with `sudo -n`
+/// (`superseded::switch_command`) and is queued as it is; the sheet names
+/// the App Store as its source.
+fn request_approval(jobs: Vec<UpgradeJob>, reason: String) {
     let mut sources: Vec<String> = Vec::new();
     for job in &jobs {
-        if !sources.contains(&job.source) {
-            sources.push(job.source.clone());
+        let source = if job.source == superseded::SOURCE_ID {
+            MAS
+        } else {
+            job.source.as_str()
+        };
+        if !sources.iter().any(|s| s == source) {
+            sources.push(source.to_owned());
         }
     }
     {
@@ -516,7 +551,6 @@ fn request_approval(jobs: Vec<UpgradeJob>) {
             at: now_secs(),
         });
     }
-    let reason = approval_reason(&jobs);
     crate::logbook::breadcrumb("updates", &format!("approval sheet up: {reason}"));
     std::thread::spawn(move || match crate::localauth::approve(&reason) {
         Ok(()) => {
@@ -524,6 +558,9 @@ fn request_approval(jobs: Vec<UpgradeJob>) {
             let jobs: Vec<UpgradeJob> = jobs
                 .into_iter()
                 .filter_map(|mut job| {
+                    if job.source == superseded::SOURCE_ID {
+                        return Some(job);
+                    }
                     let def = SOURCES.iter().find(|def| def.id == job.source)?;
                     let path = root_path(def)?;
                     match root_command(&job.command, def.binary, &path) {
@@ -559,8 +596,8 @@ fn request_approval(jobs: Vec<UpgradeJob>) {
     });
 }
 
-/// The sheet's line, in Apple's template ("scuttler is trying to …"): the
-/// one package by name, else the source's apps.
+/// The sheet's line for an upgrade: the one package by name, else the
+/// source's apps.
 fn approval_reason(jobs: &[UpgradeJob]) -> String {
     match jobs {
         [job] if job.item.is_some() => format!("upgrade {}", job.item.as_deref().unwrap_or("")),
@@ -682,6 +719,39 @@ fn rule_names(sudoers: &str, bin: &Path) -> bool {
         .any(|line| line.contains(&needle))
 }
 
+/// Whether the installed rule also lets the panel replace a superseded app:
+/// everything `admin_access` asks, plus `install`, `get` and `uninstall` of
+/// one App Store id at the same path. A rule from before 2026-12-03 names
+/// `upgrade` only, so it reads `NeedsRule` here while upgrades stay `Ready`.
+fn replace_access(bin: &Path) -> AdminAccess {
+    let rule = std::fs::read_to_string("/etc/sudoers.d/scuttler").ok();
+    replace_access_from(bin, rule.as_deref())
+}
+
+/// `replace_access` over an already-read rule file.
+fn replace_access_from(bin: &Path, rule: Option<&str>) -> AdminAccess {
+    let widened = access_from(bin, rule) == AdminAccess::Ready
+        && rule.is_some_and(|r| rule_allows_replace(r, bin));
+    if widened {
+        AdminAccess::Ready
+    } else {
+        AdminAccess::NeedsRule
+    }
+}
+
+/// A non-comment line of `sudoers` grants each of `<bin> install <id>`,
+/// `<bin> get <id>` and `<bin> uninstall <id>`, the id spelled as digits.
+fn rule_allows_replace(sudoers: &str, bin: &Path) -> bool {
+    ["install", "get", "uninstall"].iter().all(|verb| {
+        let needle = format!("{} {verb} [0-9]", bin.display());
+        sudoers
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .any(|line| line.contains(&needle))
+    })
+}
+
 /// The jobs an `upgrade` request expands to.
 fn jobs_for(source: &str, item: Option<&str>) -> Result<Vec<UpgradeJob>, String> {
     if source == "all" {
@@ -796,6 +866,7 @@ fn pump(runner: &mut Runner) {
         let code = status.ok().and_then(|s| s.code());
         runner.finish(code);
         let landed = (code == Some(0)).then(|| job.item.clone()).flatten();
+        let replaced = job.source == superseded::SOURCE_ID;
         // One dangling link fails every brew job the same way: stop at the
         // first, so the panel reports one cause instead of one per package.
         let broken_links = runner
@@ -815,13 +886,16 @@ fn pump(runner: &mut Runner) {
         if broken_links {
             set_broken(brew_broken());
         }
-        if let Some(name) = landed {
-            drop_item(&job.source, &name);
+        match landed {
+            // The old app is gone: its row goes now, the check confirms it.
+            Some(key) if replaced => drop_superseded(&key),
+            Some(name) => drop_item(&job.source, &name),
+            None => {}
         }
         if drained {
             kick(true);
         } else {
-            recheck_source(&job.source);
+            recheck_source(if replaced { MAS } else { &job.source });
         }
     });
 }
@@ -1447,7 +1521,7 @@ const SOURCES: &[SourceDef] = &[
 
 /// A report row: kept from the last report, or being checked on its thread.
 enum Row {
-    Kept(UpdateSource),
+    Kept(Box<UpdateSource>),
     Checking(std::thread::JoinHandle<UpdateSource>),
 }
 
@@ -1466,7 +1540,7 @@ fn scan(prev: Option<&UpdatesReport>, force: bool) -> UpdatesReport {
         .iter()
         .filter_map(|def| locate(def.binary).map(|bin| (def, bin)))
         .map(|(def, bin)| match keep(def.id) {
-            Some(row) => Row::Kept(row),
+            Some(row) => Row::Kept(Box::new(row)),
             None => Row::Checking(std::thread::spawn(move || check_source(def, &bin))),
         })
         .collect();
@@ -1477,7 +1551,7 @@ fn scan(prev: Option<&UpdatesReport>, force: bool) -> UpdatesReport {
         sources.push(keep(crate::selfupdate::SOURCE_ID).unwrap_or_else(crate::selfupdate::check));
     }
     sources.extend(rows.into_iter().filter_map(|row| match row {
-        Row::Kept(source) => Some(source),
+        Row::Kept(source) => Some(*source),
         Row::Checking(handle) => handle.join().ok(),
     }));
     UpdatesReport {
@@ -1508,6 +1582,11 @@ fn check_source(def: &'static SourceDef, bin: &Path) -> UpdateSource {
             }
         }
     };
+    let (superseded, superseded_error) = if def.id == MAS {
+        check_superseded(bin)
+    } else {
+        (Vec::new(), None)
+    };
     UpdateSource {
         id: def.id.into(),
         label: def.label.into(),
@@ -1525,7 +1604,293 @@ fn check_source(def: &'static SourceDef, bin: &Path) -> UpdateSource {
             Vec::new()
         },
         migrations,
+        superseded,
+        superseded_error,
+        replace_admin: (def.id == MAS).then(|| replace_access(Path::new(crate::sudoers::MAS_COPY))),
     }
+}
+
+// ---- superseded App Store apps (superseded.rs) ------------------------------
+
+/// The App Store source id: the one source that carries superseded apps.
+const MAS: &str = "mas";
+/// What `mas list` said at the last check: the lookup thread and a click
+/// read it instead of running mas again.
+static INSTALLED: Mutex<Vec<superseded::Installed>> = Mutex::new(Vec::new());
+/// The App Store lookup's answers (`superseded::StoreCache`), read from the
+/// state dir on first use.
+static STORE: Mutex<Option<superseded::StoreCache>> = Mutex::new(None);
+/// A lookup pass is in flight.
+static LOOKING: AtomicBool = AtomicBool::new(false);
+/// A move to the Trash is in flight.
+static TRASHING: AtomicBool = AtomicBool::new(false);
+/// Why a row's move to the Trash failed, by key, until its next try: kept
+/// apart from the report because every check rebuilds the rows.
+static TRASH_ERRORS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+fn store_cache_path() -> PathBuf {
+    crate::config::state_dir().join("appstore-lookup.json")
+}
+
+/// Run `f` over the lookup cache. Under `cargo test` it starts empty and is
+/// never read from or written to this Mac's state.
+fn with_store<T>(f: impl FnOnce(&mut superseded::StoreCache) -> T) -> T {
+    let mut guard = STORE.lock().unwrap();
+    let cache = guard.get_or_insert_with(|| {
+        if cfg!(test) {
+            superseded::StoreCache::default()
+        } else {
+            superseded::load_cache(&store_cache_path())
+        }
+    });
+    f(cache)
+}
+
+/// The App Store check's second half: `mas list --json`, the superseded apps
+/// it shows, and a lookup pass started behind it when one is due. The error
+/// is this half's own; the row's `error` stays `mas outdated`'s.
+fn check_superseded(bin: &Path) -> (Vec<Superseded>, Option<String>) {
+    let installed = match run_check(bin, &["list", "--json"], CHECK_TIMEOUT) {
+        Ok((stdout, _)) => superseded::parse_mas_list(&stdout),
+        Err(e) => return (Vec::new(), Some(format!("mas list: {e}"))),
+    };
+    *INSTALLED.lock().unwrap() = installed.clone();
+    let found = superseded_now(&installed);
+    start_lookup(installed);
+    found
+}
+
+/// Detection over what is known now, then the three things only this Mac
+/// can say: a row whose old bundle is no longer on disk is dropped (Spotlight
+/// trails an uninstall), whether each old app is running, and the last
+/// Trash failure.
+fn superseded_now(installed: &[superseded::Installed]) -> (Vec<Superseded>, Option<String>) {
+    let betas = superseded::beta_xcodes(Path::new("/Applications"));
+    let (mut found, error) = with_store(|cache| {
+        (
+            superseded::detect(installed, cache, &betas),
+            cache
+                .error
+                .as_ref()
+                .map(|why| format!("App Store lookup failed: {why}")),
+        )
+    });
+    found.retain(|s| s.path.as_deref().is_none_or(|p| Path::new(p).exists()));
+    let errors = TRASH_ERRORS.lock().unwrap();
+    for entry in &mut found {
+        entry.running = is_running(entry);
+        entry.error = errors.get(&entry.key).cloned();
+    }
+    (found, error)
+}
+
+fn is_running(entry: &Superseded) -> bool {
+    entry
+        .path
+        .as_deref()
+        .is_some_and(|path| crate::app_bundles::is_running(entry.bundle_id.as_deref(), path))
+}
+
+/// Ask the App Store which installed apps were replaced, when the cache says
+/// it is time (once a day; thirty minutes after a failure): on its own
+/// thread, never the check's. The fresh answer is saved and put on the
+/// cached App Store row. Never under `cargo test`.
+fn start_lookup(installed: Vec<superseded::Installed>) {
+    let now = now_secs();
+    if cfg!(test) || !with_store(|cache| superseded::lookup_due(&installed, cache, now)) {
+        return;
+    }
+    if LOOKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut cache = with_store(|cache| cache.clone());
+        let requests = superseded::lookup_pass(&installed, &mut cache, now, &superseded::fetch);
+        crate::logbook::breadcrumb(
+            "updates",
+            &match &cache.error {
+                Some(why) => format!("App Store lookup failed after {requests} request(s): {why}"),
+                None => format!("App Store lookup: {requests} request(s)"),
+            },
+        );
+        if let Err(e) = superseded::save_cache(&store_cache_path(), &cache) {
+            crate::logbook::breadcrumb("updates", &format!("could not save the lookup: {e}"));
+        }
+        with_store(|current| *current = cache);
+        let (found, error) = superseded_now(&installed);
+        if let Some(report) = REPORT.lock().unwrap().as_mut() {
+            if let Some(row) = report.sources.iter_mut().find(|s| s.id == MAS) {
+                row.superseded = found;
+                row.superseded_error = error;
+            }
+        }
+        LOOKING.store(false, Ordering::SeqCst);
+    });
+}
+
+/// One superseded row of the cached report.
+fn superseded_entry(key: &str) -> Option<Superseded> {
+    REPORT
+        .lock()
+        .unwrap()
+        .as_ref()?
+        .sources
+        .iter()
+        .find(|s| s.id == MAS)?
+        .superseded
+        .iter()
+        .find(|s| s.key == key)
+        .cloned()
+}
+
+fn set_superseded(key: &str, f: impl FnOnce(&mut Superseded)) {
+    if let Some(report) = REPORT.lock().unwrap().as_mut() {
+        if let Some(row) = report.sources.iter_mut().find(|s| s.id == MAS) {
+            if let Some(entry) = row.superseded.iter_mut().find(|s| s.key == key) {
+                f(entry);
+            }
+        }
+    }
+}
+
+/// Take one superseded row out of the cached report: it was just dealt with.
+fn drop_superseded(key: &str) {
+    if let Some(report) = REPORT.lock().unwrap().as_mut() {
+        if let Some(row) = report.sources.iter_mut().find(|s| s.id == MAS) {
+            row.superseded.retain(|s| s.key != key);
+        }
+    }
+}
+
+/// The cached App Store row's `replace_admin`.
+fn replace_access_of_report() -> Option<AdminAccess> {
+    REPORT
+        .lock()
+        .unwrap()
+        .as_ref()?
+        .sources
+        .iter()
+        .find(|s| s.id == MAS)?
+        .replace_admin
+}
+
+/// The sheet's line for a superseded row.
+fn supersede_reason(entry: &Superseded) -> String {
+    match entry.action {
+        Action::Switch => format!(
+            "replace {} {} with {}",
+            entry.name, entry.old_version, entry.new_version
+        ),
+        _ => format!(
+            "remove {} {}, which {} replaces",
+            entry.name, entry.old_version, entry.new_version
+        ),
+    }
+}
+
+/// The panel's `{"supersede":"<key>"}`: act on one superseded row of the
+/// last report. Never part of an upgrade, never more than the one row.
+///
+/// First the old app is looked for among the running apps, now, not as of
+/// the last check: if it is running the row says so and nothing else
+/// happens (the user quits it; scuttler never does). Then, for an App Store
+/// app, with the widened rule in place: the approval sheet, and on yes one
+/// job in the runner, `superseded::switch_command` (install the new id,
+/// look for it, only then uninstall the old one). Without the widened rule
+/// nothing runs; the row asks for admin (`admin_rule` with
+/// `Then::Supersede`). For a beta Xcode: a move to the Trash, no root and
+/// no sheet. Err for a key the last report does not hold.
+pub fn supersede(key: &str) -> Result<(), String> {
+    let entry = superseded_entry(key).ok_or_else(|| format!("unknown superseded app: {key}"))?;
+    TRASH_ERRORS.lock().unwrap().remove(key);
+    let running = is_running(&entry);
+    set_superseded(key, |e| {
+        e.running = running;
+        e.error = None;
+    });
+    if running {
+        crate::logbook::breadcrumb(
+            "updates",
+            &format!("{key} is running: nothing removed until it is quit"),
+        );
+        return Ok(());
+    }
+    if entry.action == Action::Trash {
+        trash_superseded(entry);
+        return Ok(());
+    }
+    if replace_access_of_report() != Some(AdminAccess::Ready) {
+        crate::logbook::breadcrumb(
+            "updates",
+            &format!(
+                "skipped {key}: the sudoers rule does not allow replacing apps (allow admin on the row)"
+            ),
+        );
+        return Ok(());
+    }
+    let command = superseded::switch_command(crate::sudoers::MAS_COPY, &entry)
+        .ok_or_else(|| format!("{key} has no App Store id the rule can name"))?;
+    // A new click retires the last refusal's line.
+    {
+        let mut approval = APPROVAL.lock().unwrap();
+        if matches!(approval.as_ref(), Some(a) if a.state == ApprovalState::Declined) {
+            *approval = None;
+        }
+    }
+    let reason = supersede_reason(&entry);
+    request_approval(
+        vec![UpgradeJob {
+            source: superseded::SOURCE_ID.to_owned(),
+            item: Some(entry.key),
+            command,
+        }],
+        reason,
+    );
+    Ok(())
+}
+
+/// Move a superseded beta Xcode to the Trash on a worker thread. The bundle
+/// is read again first: only an `Xcode…beta….app` in /Applications that is
+/// still older than the App Store's Xcode goes. A failure stays on the row.
+fn trash_superseded(entry: Superseded) {
+    if TRASHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let installed = INSTALLED.lock().unwrap().clone();
+        let betas: Vec<superseded::Bundle> = superseded::beta_xcodes(Path::new("/Applications"))
+            .into_iter()
+            .filter(|b| Some(b.path.as_str()) == entry.path.as_deref())
+            .collect();
+        let still = superseded::detect(&installed, &superseded::StoreCache::default(), &betas)
+            .into_iter()
+            .find(|s| s.action == Action::Trash)
+            .and_then(|s| s.path);
+        let result = match still {
+            Some(path) => crate::app_bundles::trash(&path).map(|()| path),
+            None => Err("it is no longer an older beta".to_string()),
+        };
+        match result {
+            Ok(path) => {
+                crate::logbook::breadcrumb("updates", &format!("moved {path} to the Trash"));
+                drop_superseded(&entry.key);
+                kick(true);
+            }
+            Err(why) => {
+                crate::logbook::breadcrumb(
+                    "updates",
+                    &format!("could not move {} to the Trash: {why}", entry.key),
+                );
+                let why = format!("could not move it to the Trash: {why}");
+                TRASH_ERRORS
+                    .lock()
+                    .unwrap()
+                    .insert(entry.key.clone(), why.clone());
+                set_superseded(&entry.key, |e| e.error = Some(why));
+            }
+        }
+        TRASHING.store(false, Ordering::SeqCst);
+    });
 }
 
 // ---- Homebrew's renamed formulae -------------------------------------------
@@ -1678,11 +2043,11 @@ pub fn locate_mas() -> Option<PathBuf> {
 /// worker thread, the rule written or removed, the report refreshed. A
 /// refusal shows in the approval block like a declined sheet, with its own
 /// words; while the dialog is up the block says what it is waiting for.
-/// `then` is the upgrade the click was for (an "allow" on an upgrade row):
-/// once the rule is in, it is queued as if pressed again, so the click ends
-/// in the approval sheet and the upgrade, not a row that merely changed
-/// its button.
-pub fn admin_rule(on: bool, then: Option<(String, Option<String>)>) -> Result<(), String> {
+/// `then` is what the click was for (an "allow" on an upgrade row, or on a
+/// superseded row whose rule predates 2026-12-03): once the rule is in, it
+/// is queued as if pressed again, so the click ends in the approval sheet
+/// and the run, not a row that merely changed its button.
+pub fn admin_rule(on: bool, then: Option<Then>) -> Result<(), String> {
     let base = crate::setup::remembered_base().ok_or("setup cli not bundled")?;
     let sources: Vec<String> = SOURCES
         .iter()
@@ -1715,13 +2080,13 @@ pub fn admin_rule(on: bool, then: Option<(String, Option<String>)>) -> Result<()
                 // The refresh `sudoers::set` kicked runs on its own thread;
                 // `upgrade` reads the cached row's access, so settle it now.
                 recheck_admin();
-                if let Some((source, item)) = then.filter(|_| on) {
-                    if let Err(why) = upgrade(&source, item.as_deref()) {
-                        crate::logbook::breadcrumb(
-                            "updates",
-                            &format!("upgrade after admin rule: {why}"),
-                        );
-                    }
+                let after = match then.filter(|_| on) {
+                    Some(Then::Upgrade(source, item)) => upgrade(&source, item.as_deref()),
+                    Some(Then::Supersede(key)) => supersede(&key),
+                    None => Ok(()),
+                };
+                if let Err(why) = after {
+                    crate::logbook::breadcrumb("updates", &format!("after admin rule: {why}"));
                 }
             }
             Ok(out) => {
@@ -1747,6 +2112,15 @@ pub fn admin_rule(on: bool, then: Option<(String, Option<String>)>) -> Result<()
         }
     });
     Ok(())
+}
+
+/// What an "allow" click was for: run once the rule is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Then {
+    /// A source, or one package of it.
+    Upgrade(String, Option<String>),
+    /// A superseded row, by key.
+    Supersede(String),
 }
 
 /// The approval block's words while the admin dialog is up (the sheet's
@@ -2111,6 +2485,214 @@ mod tests {
             "no rule file"
         );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- superseded apps -------------------------------------------------
+
+    /// The rule as written today and as written before 2026-12-03, both
+    /// naming a real file standing in for the root-owned mas.
+    fn rules_for(bin: &Path) -> (String, String) {
+        let new = crate::sudoers::rule_text("u", true)
+            .replace(crate::sudoers::MAS_COPY, &bin.display().to_string());
+        let old: String = new
+            .lines()
+            .filter(|l| !l.starts_with("Cmnd_Alias SCUTTLER_REPLACE"))
+            .map(|l| format!("{}\n", l.trim_end_matches(", SCUTTLER_REPLACE")))
+            .collect();
+        (new, old)
+    }
+
+    #[test]
+    fn a_rule_from_before_the_widening_upgrades_but_does_not_replace() {
+        let dir = std::env::temp_dir().join(format!("scuttler-widen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("mas");
+        std::fs::write(&bin, [0xcf, 0xfa, 0xed, 0xfe]).unwrap();
+        let (new, old) = rules_for(&bin);
+        assert!(old.contains("SCUTTLER_UPDATES") && !old.contains("SCUTTLER_REPLACE"));
+        // Upgrades are untouched by the widening: ready under either rule.
+        assert_eq!(access_from(&bin, Some(&old)), AdminAccess::Ready);
+        assert_eq!(access_from(&bin, Some(&new)), AdminAccess::Ready);
+        // Replacing needs the new rule: the old one asks for admin once more.
+        assert_eq!(
+            replace_access_from(&bin, Some(&old)),
+            AdminAccess::NeedsRule
+        );
+        assert_eq!(replace_access_from(&bin, Some(&new)), AdminAccess::Ready);
+        assert_eq!(replace_access_from(&bin, None), AdminAccess::NeedsRule);
+        // Two of the three verbs, or the verbs in a comment, are not it.
+        let partial = new.replace(" get [0-9]", " got [0-9]");
+        assert_eq!(
+            replace_access_from(&bin, Some(&partial)),
+            AdminAccess::NeedsRule
+        );
+        let commented = format!(
+            "{old}# {b} install [0-9], {b} get [0-9], {b} uninstall [0-9]\n",
+            b = bin.display()
+        );
+        assert_eq!(
+            replace_access_from(&bin, Some(&commented)),
+            AdminAccess::NeedsRule
+        );
+        // A script at the path is not the binary, whatever the rule says.
+        std::fs::write(&bin, "#!/bin/zsh\n").unwrap();
+        assert_eq!(
+            replace_access_from(&bin, Some(&new)),
+            AdminAccess::NeedsRule
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn superseded_pages(action: Action) -> Superseded {
+        Superseded {
+            key: "Pages 14.5".into(),
+            name: "Pages".into(),
+            old_id: Some(409201541),
+            old_version: "14.5".into(),
+            new_name: "Pages".into(),
+            new_id: Some(361309726),
+            new_version: "16.0".into(),
+            action,
+            paid: false,
+            path: None,
+            bundle_id: None,
+            running: false,
+            command: "sudo mas uninstall 409201541".into(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn superseded_apps_are_never_part_of_an_upgrade() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        let saved = REPORT.lock().unwrap().take();
+        *REPORT.lock().unwrap() = Some(UpdatesReport {
+            sources: vec![UpdateSource {
+                id: MAS.into(),
+                upgrade_command: "mas upgrade".into(),
+                items: vec![UpdateItem {
+                    name: "Kindle".into(),
+                    upgrade_command: "mas upgrade 302584613".into(),
+                    ..Default::default()
+                }],
+                superseded: vec![superseded_pages(Action::Remove)],
+                admin: Some(AdminAccess::Ready),
+                replace_admin: Some(AdminAccess::Ready),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        // The App Store's own "upgrade all": the pending update, nothing else.
+        let jobs = jobs_for(MAS, None).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].command, "mas upgrade 302584613");
+        // "Upgrade everything" walks the package managers; the superseded
+        // source is not one, and no job of any source uninstalls anything.
+        assert!(SOURCES.iter().all(|d| d.id != superseded::SOURCE_ID));
+        let all = jobs_for("all", None).unwrap_or_default();
+        assert!(all
+            .iter()
+            .all(|j| j.source != superseded::SOURCE_ID && !j.command.contains("uninstall")));
+        // A superseded key is not a package of the App Store source either.
+        assert!(jobs_for(MAS, Some("Pages 14.5")).is_err());
+        // The count line the bar logs is the updates alone.
+        assert_eq!(
+            summary(REPORT.lock().unwrap().as_ref().unwrap()),
+            "refreshed: mas 1"
+        );
+        *REPORT.lock().unwrap() = saved;
+    }
+
+    #[test]
+    fn supersede_refuses_an_unknown_row_and_runs_nothing_without_the_widened_rule() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        reset_runner();
+        let saved = REPORT.lock().unwrap().take();
+        assert!(supersede("Pages 14.5").is_err(), "no report");
+        *REPORT.lock().unwrap() = Some(UpdatesReport {
+            sources: vec![UpdateSource {
+                id: MAS.into(),
+                superseded: vec![superseded_pages(Action::Remove)],
+                admin: Some(AdminAccess::Ready),
+                // The rule on this Mac predates the widening.
+                replace_admin: Some(AdminAccess::NeedsRule),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(supersede("Keynote 14.5").is_err(), "not in the report");
+        // Known row, old rule: accepted, and nothing is queued or asked.
+        assert_eq!(supersede("Pages 14.5"), Ok(()));
+        let runner = RUNNER.lock().unwrap();
+        assert!(runner.queue.is_empty() && runner.current.is_none());
+        drop(runner);
+        assert_eq!(*APPROVAL.lock().unwrap(), None);
+        *REPORT.lock().unwrap() = saved;
+    }
+
+    #[test]
+    fn a_finished_switch_drops_its_row_and_only_its_row() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        let saved = REPORT.lock().unwrap().take();
+        let mut numbers = superseded_pages(Action::Remove);
+        numbers.key = "Numbers 14.5".into();
+        *REPORT.lock().unwrap() = Some(UpdatesReport {
+            sources: vec![UpdateSource {
+                id: MAS.into(),
+                items: vec![UpdateItem {
+                    name: "Pages 14.5".into(),
+                    ..Default::default()
+                }],
+                superseded: vec![superseded_pages(Action::Remove), numbers],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        set_superseded("Pages 14.5", |e| e.running = true);
+        assert!(superseded_entry("Pages 14.5").unwrap().running);
+        drop_superseded("Pages 14.5");
+        assert_eq!(superseded_entry("Pages 14.5"), None);
+        assert!(superseded_entry("Numbers 14.5").is_some());
+        // An update that happens to share the text is not touched.
+        let report = REPORT.lock().unwrap();
+        assert_eq!(report.as_ref().unwrap().sources[0].items.len(), 1);
+        drop(report);
+        *REPORT.lock().unwrap() = saved;
+    }
+
+    #[test]
+    fn a_switch_gets_the_long_stall_and_its_sheet_names_what_it_does() {
+        assert_eq!(stall_for(superseded::SOURCE_ID), ROOT_UPGRADE_STALL);
+        assert_eq!(
+            supersede_reason(&superseded_pages(Action::Switch)),
+            "replace Pages 14.5 with 16.0"
+        );
+        assert_eq!(
+            supersede_reason(&superseded_pages(Action::Remove)),
+            "remove Pages 14.5, which 16.0 replaces"
+        );
+    }
+
+    #[test]
+    fn superseded_rows_ride_the_app_store_row_and_stay_off_the_wire_when_none() {
+        let mut row = UpdateSource {
+            id: MAS.into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(!json.contains("superseded") && !json.contains("replaceAdmin"));
+        row.superseded = vec![superseded_pages(Action::Remove)];
+        row.superseded_error = Some("App Store lookup failed: HTTP 503".into());
+        row.replace_admin = Some(AdminAccess::NeedsRule);
+        let v = serde_json::to_value(&row).unwrap();
+        assert_eq!(v["superseded"][0]["key"], "Pages 14.5");
+        assert_eq!(v["superseded"][0]["oldId"], 409201541u64);
+        assert_eq!(v["superseded"][0]["newVersion"], "16.0");
+        assert_eq!(v["superseded"][0]["action"], "remove");
+        assert_eq!(v["superseded"][0]["running"], false);
+        assert!(v["superseded"][0].get("error").is_none());
+        assert_eq!(v["supersededError"], "App Store lookup failed: HTTP 503");
+        assert_eq!(v["replaceAdmin"], "needsRule");
     }
 
     #[test]
