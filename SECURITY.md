@@ -27,7 +27,9 @@ and personal paths. Redact what the report does not need.
 ## Supported versions
 
 Only the latest release is supported. Fixes ship as a new release, not as patches to
-older ones; the self-updater and the Homebrew cask both move you to it.
+older ones; the self-updater and the Homebrew cask both move you to it. The self-updater
+in 0.7.0 through 0.9.0 cannot install a release, so update to 0.9.1 by hand once
+([docs/releases/v0.9.1.md](docs/releases/v0.9.1.md)).
 
 ## What to expect
 
