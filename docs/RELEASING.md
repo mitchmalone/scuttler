@@ -123,10 +123,11 @@ announcing anywhere is a deliberate, separate decision.
 | zip                       | GitHub Release                                                      | what the cask consumes; direct download                                     |
 | source                    | git clone + `pnpm --filter @scuttler/desktop tauri build`           | the committed                                                               |
 
-**In-app updates (DECISIONS 2026-09-16):** the `updates` plugin's `scuttler` source reads
-GitHub's `releases/latest` every 6 h and, on `↵`, installs the release zip after checking
-its sha256 against `SHA256SUMS` and its signature against the running app's team
-(`selfupdate.rs`). It therefore depends on every release carrying **the zip, `SHA256SUMS`,
+**In-app updates (DECISIONS 2026-09-16, hardened 2026-11-30):** the `updates` plugin's
+`scuttler` source reads GitHub's `releases/latest` every 6 h and, on `↵`, installs the
+release zip after checking its sha256 against `SHA256SUMS` and its signature against the
+running app's team (`selfupdate.rs`). Downloads come from GitHub hosts only, the zip is
+judged before it is expanded, and a Developer ID signature is required. It therefore depends on every release carrying **the zip, `SHA256SUMS`,
 and a Developer ID signature** — `release.sh` produces all three; an `--unsigned` release is
 never offered. Homebrew stays the advertised channel. **The cask must declare
 `auto_updates true`** (Homebrew's flag for an app that manages its own version) so `brew
