@@ -154,7 +154,7 @@ notarize() { # $1: file to submit
   local out
   out=$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" --wait 2>&1) \
     || { echo "$out" | tail -5; die "notarytool submit failed for $1"; }
-  echo "$out" | grep -q "status: Accepted" \
+  grep -q "status: Accepted" <<<"$out" \
     || { echo "$out" | tail -8; die "notarization not accepted for $1"; }
 }
 rm -rf "$DIST" && mkdir -p "$DIST"
@@ -264,10 +264,10 @@ LOGBOOK="$HOME/Library/Logs/scuttler.log"
 before_lines=$(grep -c "" "$LOGBOOK" 2>/dev/null || echo 0)
 "$ROOT/scripts/dev-install.sh"
 for _ in $(seq 1 300); do
-  tail -n "+$((before_lines + 1))" "$LOGBOOK" 2>/dev/null | grep -q "plugin(s):" && break
+  grep -q "plugin(s):" < <(tail -n "+$((before_lines + 1))" "$LOGBOOK" 2>/dev/null) && break
   sleep 0.1
 done
-tail -n "+$((before_lines + 1))" "$LOGBOOK" | grep -q "plugin(s):" \
+grep -q "plugin(s):" < <(tail -n "+$((before_lines + 1))" "$LOGBOOK") \
   || die "upgrade path: the new version did not come up (no plugins line in $LOGBOOK)"
 installed=$(plutil -extract CFBundleShortVersionString raw /Applications/scuttler.app/Contents/Info.plist)
 [[ "$installed" == "$VERSION" ]] || die "upgrade path: /Applications runs $installed, not $VERSION"
