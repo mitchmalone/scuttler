@@ -5,6 +5,80 @@
 
 ---
 
+### 2026-12-03 · Updates: a superseded App Store app gets a row of its own; the root rule widens to install, get and uninstall one id
+
+- **Context.** Apple replaced Pages, Numbers and Keynote 14.5 with new apps under new
+  App Store ids (16.0). `mas outdated` compares an id with itself, so the old apps never
+  show an update and sit there for good: on Mitch's Mac Pages 409201541 (14.5) beside
+  361309726 (16.0), the same for Numbers, Keynote 14.5 with no 16.0 installed, and
+  Xcode-beta 27.0 beside the App Store's Xcode 27.2. macOS says "can be deleted" and
+  leaves it there.
+- **Decision.** Update and "upgrade everything" do not change. A superseded app is a row
+  of its own after the App Store group ("Pages 16.0 replaces 14.5"), with one labelled
+  `↵`; it is not in `items`, the count, the bar cell or any upgrade (`superseded.rs`,
+  carried on the App Store row as `superseded`).
+  - _Found three ways._ Two installed ids with one name in `mas list --json`: the lower
+    version is superseded (`remove`). An installed app whose seller lists another Mac
+    app with the same name, or the same last bundle-id part, at a higher version
+    (`switch`): one App Store lookup (`itunes.apple.com/lookup`) for the installed ids,
+    then one per seller, a dozen sellers a pass, cached a day in the state dir, on its
+    own thread after the check, a failure shown as a line under the rows and retried
+    after thirty minutes. It sends App Store ids and nothing else: no name, no country,
+    no account. An `Xcode…beta….app` in /Applications with Xcode's bundle id and a
+    lower version than the App Store's Xcode (`trash`).
+  - _The switch._ One runner job, in this order and no other: `mas install <new>` (then
+    `mas get <new>` if that fails, for a free app never acquired; a paid one is never
+    got), then `mas list` is read until the new id is there (twelve looks, five seconds
+    apart, whatever the install's exit status said), and only then `mas uninstall
+<old>`. If the new id never appears the job exits 1 with "left in place" and the old
+    app is untouched. With the new app already installed the install step is skipped and
+    the rest is the same. Only numbers go into the command.
+  - _A running old app._ Looked up when the row is pressed, not as of the last check
+    (`app_bundles.rs`, `NSRunningApplication`). If it is running the row says "quit it,
+    then ↵ again" and nothing runs. scuttler never quits or kills it, and there is no
+    alert (invariant 13).
+  - _Root._ The same door as upgrades: the LocalAuthentication sheet, then `sudo -n` on
+    the root-owned mas copy. The sudoers rule gains a third alias, `SCUTTLER_REPLACE`:
+    `install`, `get` and `uninstall`, each with exactly one App Store id spelled as nine
+    or ten `[0-9]`. Invariant 1 says so. `sudoers.rs` and `sudoers.zsh` write the same
+    bytes (the existing test holds them equal).
+  - _Existing users._ A rule from before today still names `upgrade`, so App Store
+    updates run as they did. `replace_admin` on the row reads `needsRule`, the superseded
+    row's button reads "allow", and `↵` sends the existing `{"sudoers":"on"}` with
+    `"then":{"supersede":key}`: the same admin dialog, one password, then the switch.
+    `scuttler sudoers status` and Settings → Machine report the old rule as "differs"
+    and offer "allow admin" again.
+  - _Xcode-beta._ Nothing to install. `↵` reads the bundle again and moves it to the
+    Trash with `NSFileManager.trashItem`: no root, no sheet, and it can be put back.
+  - No Tauri command: `{"supersede":"<key>"}` on the updates plugin, and one more shape
+    of `then`.
+- **Why.** Mitch: tell the user and offer a one-click switch, without touching what
+  Update means. Removal is the risky half, so the new app must be seen installed before
+  the old one goes, and a failed or cancelled install leaves the Mac as it was. The row
+  says that preferences may not carry over (the bundle ids differ, `com.apple.iWork.Pages`
+  and `com.apple.Pages`) and that documents are unaffected.
+- **Not chosen.** `uninstall *` in the rule: sudo's `*` runs across arguments, so it
+  would grant `uninstall --all` and `install --force` to anything running as the user.
+  A regular expression for the id (`^[0-9]+$`): sudo 1.9.10 and later only, and an older
+  sudo reads it as a glob that never matches. Finding replacements by name search:
+  another seller's app with the same name would be offered for install, and it is one
+  request per installed app. Sending the storefront country: it says where the user is.
+  Uninstalling first, or in parallel. Quitting the old app for the user. Folding the
+  switch into "upgrade everything", or counting it in the bar. `rm -rf` on a bundle.
+- **Residual.** As with upgrades, the sheet is a UX gate, not a boundary: with the rule
+  in place anything running as the user can install or get any App Store app by id, or
+  uninstall one by id, as root with no sheet. It cannot pass an option or a second id.
+  The lookup reads the US storefront (no country is sent); an old app Apple has delisted
+  has no record and so no replacement is found for it. The two lookup fixtures the
+  parser is tested against are written by hand in the API's shape, not captured: no
+  request was made during development, so the first live check is the first real
+  answer. Moving another developer's app to the Trash may meet macOS's App Management
+  protection on some systems; if it refuses, the row carries the system's words and `c`
+  copies `open -R <path>` to do it in Finder.
+- **Deferred.** Dismissing a superseded row (keep both on purpose): add it when someone
+  wants the old app kept. A row for a replacement the Mac's macOS is too old to run:
+  the install fails and says so; filter on `minimumOsVersion` if it turns up.
+
 ### 2026-11-30 · tauri-nspanel is pinned by rev, and a refused style mask is logged, not fatal
 
 - **Context.** `tauri-nspanel` was a git dependency on the `v2.1` branch with only the
@@ -357,80 +431,6 @@ form-action 'none'`. `'self'` is the Vite bundle. `blob:` is the plugin loader
   `invoke` without a grant fails, and so does a grant nothing uses. Not proven here:
   the four windows under the policy in a release build (the live checklist is in the
   backlog item).
-
-### 2026-12-03 · Updates: a superseded App Store app gets a row of its own; the root rule widens to install, get and uninstall one id
-
-- **Context.** Apple replaced Pages, Numbers and Keynote 14.5 with new apps under new
-  App Store ids (16.0). `mas outdated` compares an id with itself, so the old apps never
-  show an update and sit there for good: on Mitch's Mac Pages 409201541 (14.5) beside
-  361309726 (16.0), the same for Numbers, Keynote 14.5 with no 16.0 installed, and
-  Xcode-beta 27.0 beside the App Store's Xcode 27.2. macOS says "can be deleted" and
-  leaves it there.
-- **Decision.** Update and "upgrade everything" do not change. A superseded app is a row
-  of its own after the App Store group ("Pages 16.0 replaces 14.5"), with one labelled
-  `↵`; it is not in `items`, the count, the bar cell or any upgrade (`superseded.rs`,
-  carried on the App Store row as `superseded`).
-  - _Found three ways._ Two installed ids with one name in `mas list --json`: the lower
-    version is superseded (`remove`). An installed app whose seller lists another Mac
-    app with the same name, or the same last bundle-id part, at a higher version
-    (`switch`): one App Store lookup (`itunes.apple.com/lookup`) for the installed ids,
-    then one per seller, a dozen sellers a pass, cached a day in the state dir, on its
-    own thread after the check, a failure shown as a line under the rows and retried
-    after thirty minutes. It sends App Store ids and nothing else: no name, no country,
-    no account. An `Xcode…beta….app` in /Applications with Xcode's bundle id and a
-    lower version than the App Store's Xcode (`trash`).
-  - _The switch._ One runner job, in this order and no other: `mas install <new>` (then
-    `mas get <new>` if that fails, for a free app never acquired; a paid one is never
-    got), then `mas list` is read until the new id is there (twelve looks, five seconds
-    apart, whatever the install's exit status said), and only then `mas uninstall
-<old>`. If the new id never appears the job exits 1 with "left in place" and the old
-    app is untouched. With the new app already installed the install step is skipped and
-    the rest is the same. Only numbers go into the command.
-  - _A running old app._ Looked up when the row is pressed, not as of the last check
-    (`app_bundles.rs`, `NSRunningApplication`). If it is running the row says "quit it,
-    then ↵ again" and nothing runs. scuttler never quits or kills it, and there is no
-    alert (invariant 13).
-  - _Root._ The same door as upgrades: the LocalAuthentication sheet, then `sudo -n` on
-    the root-owned mas copy. The sudoers rule gains a third alias, `SCUTTLER_REPLACE`:
-    `install`, `get` and `uninstall`, each with exactly one App Store id spelled as nine
-    or ten `[0-9]`. Invariant 1 says so. `sudoers.rs` and `sudoers.zsh` write the same
-    bytes (the existing test holds them equal).
-  - _Existing users._ A rule from before today still names `upgrade`, so App Store
-    updates run as they did. `replace_admin` on the row reads `needsRule`, the superseded
-    row's button reads "allow", and `↵` sends the existing `{"sudoers":"on"}` with
-    `"then":{"supersede":key}`: the same admin dialog, one password, then the switch.
-    `scuttler sudoers status` and Settings → Machine report the old rule as "differs"
-    and offer "allow admin" again.
-  - _Xcode-beta._ Nothing to install. `↵` reads the bundle again and moves it to the
-    Trash with `NSFileManager.trashItem`: no root, no sheet, and it can be put back.
-  - No Tauri command: `{"supersede":"<key>"}` on the updates plugin, and one more shape
-    of `then`.
-- **Why.** Mitch: tell the user and offer a one-click switch, without touching what
-  Update means. Removal is the risky half, so the new app must be seen installed before
-  the old one goes, and a failed or cancelled install leaves the Mac as it was. The row
-  says that preferences may not carry over (the bundle ids differ, `com.apple.iWork.Pages`
-  and `com.apple.Pages`) and that documents are unaffected.
-- **Not chosen.** `uninstall *` in the rule: sudo's `*` runs across arguments, so it
-  would grant `uninstall --all` and `install --force` to anything running as the user.
-  A regular expression for the id (`^[0-9]+$`): sudo 1.9.10 and later only, and an older
-  sudo reads it as a glob that never matches. Finding replacements by name search:
-  another seller's app with the same name would be offered for install, and it is one
-  request per installed app. Sending the storefront country: it says where the user is.
-  Uninstalling first, or in parallel. Quitting the old app for the user. Folding the
-  switch into "upgrade everything", or counting it in the bar. `rm -rf` on a bundle.
-- **Residual.** As with upgrades, the sheet is a UX gate, not a boundary: with the rule
-  in place anything running as the user can install or get any App Store app by id, or
-  uninstall one by id, as root with no sheet. It cannot pass an option or a second id.
-  The lookup reads the US storefront (no country is sent); an old app Apple has delisted
-  has no record and so no replacement is found for it. The two lookup fixtures the
-  parser is tested against are written by hand in the API's shape, not captured: no
-  request was made during development, so the first live check is the first real
-  answer. Moving another developer's app to the Trash may meet macOS's App Management
-  protection on some systems; if it refuses, the row carries the system's words and `c`
-  copies `open -R <path>` to do it in Finder.
-- **Deferred.** Dismissing a superseded row (keep both on purpose): add it when someone
-  wants the old app kept. A row for a replacement the Mac's macOS is too old to run:
-  the install fails and says so; filter on `minimumOsVersion` if it turns up.
 
 ### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
 
