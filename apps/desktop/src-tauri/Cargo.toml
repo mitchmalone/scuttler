@@ -56,7 +56,7 @@ objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAPubl
 objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSObjCRuntime", "NSGeometry", "NSNotification", "NSOperation", "NSURL", "NSError"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "ico", "jpeg"] }
 tauri-plugin-autostart = "2.5.1"
-ureq = "2"
+ureq = "3"
 sha2 = "0.11"
 url = "2.5.8"
 plist = "1.10.0"
