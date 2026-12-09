@@ -667,6 +667,12 @@ pub fn parse_view(json: &str) -> Result<WidgetView, String> {
 
 // ---- running children ---------------------------------------------------
 
+/// A spawn failure that names what we tried to run: a bare "No such file or
+/// directory" doesn't say whether the widget or its runtime went missing.
+pub(crate) fn spawn_error(cmd: &Command, e: &std::io::Error) -> String {
+    format!("spawn failed: {}: {e}", cmd.get_program().to_string_lossy())
+}
+
 /// Run a child with a hard timeout. Ok(stdout) on exit 0; Err(reason) on
 /// non-zero exit (with a stderr tail), timeout, or spawn failure. Both pipes
 /// are drained on their own threads so a chatty child can't wedge on a full
@@ -677,7 +683,7 @@ pub(crate) fn run(cmd: &mut Command, timeout: Duration) -> Result<String, String
         .stderr(Stdio::piped())
         .stdin(Stdio::null())
         .spawn()
-        .map_err(|e| format!("spawn failed: {e}"))?;
+        .map_err(|e| spawn_error(cmd, &e))?;
     let out_h = drain(child.stdout.take());
     let err_h = drain(child.stderr.take());
     let started = Instant::now();
@@ -1002,7 +1008,7 @@ fn run_auth(
         .stderr(Stdio::piped())
         .stdin(Stdio::null())
         .spawn()
-        .map_err(|e| format!("spawn failed: {e}"))?;
+        .map_err(|e| spawn_error(&cmd, &e))?;
     AUTH_RUNNING
         .lock()
         .unwrap()
