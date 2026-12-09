@@ -365,6 +365,11 @@ pub fn detect(installed: &[Installed], cache: &StoreCache, betas: &[Bundle]) -> 
 /// <id>`, the strings the sudoers rule names; the look runs as the user.
 /// Only numbers go into the text. None for the Trash, or for an id the rule
 /// cannot name.
+///
+/// The look matches the JSON the mas binary prints (`"adamID":<id>`), not
+/// the text table: that table is Homebrew's wrapper script, and the
+/// root-owned copy is the binary alone. An awk on the table's first column
+/// never matched, so nothing was ever removed (2026-12-08).
 pub fn switch_command(mas: &str, entry: &Superseded) -> Option<String> {
     let old = entry.old_id.filter(|id| fits_rule(*id))?;
     let new = entry.new_id.filter(|id| fits_rule(*id))?;
@@ -376,7 +381,7 @@ pub fn switch_command(mas: &str, entry: &Superseded) -> Option<String> {
         Action::Switch => format!("{sudo} {mas} install {new} || {sudo} {mas} get {new}; "),
     };
     Some(format!(
-        "{install}n=0; until {mas} list | /usr/bin/awk -v id={new} '$1 == id {{ found = 1 }} END {{ exit !found }}'; \
+        "{install}n=0; until {mas} list {new} 2>/dev/null | /usr/bin/grep -q '\"adamID\":{new}[,}}]'; \
          do n=$((n+1)); if [ \"$n\" -ge {VERIFY_TRIES} ]; then echo \"App Store app {new} is not installed: {old} left in place\"; exit 1; fi; \
          /bin/sleep 5; done; {sudo} {mas} uninstall {old}"
     ))
@@ -1096,7 +1101,7 @@ mod tests {
             .find("|| /usr/bin/sudo -n /usr/local/libexec/scuttler/mas get 361285480")
             .unwrap();
         let look = cmd
-            .find("/usr/local/libexec/scuttler/mas list | /usr/bin/awk -v id=361285480")
+            .find("/usr/local/libexec/scuttler/mas list 361285480 2>/dev/null | /usr/bin/grep -q")
             .unwrap();
         let give_up = cmd.find("exit 1").unwrap();
         let uninstall = cmd
@@ -1161,14 +1166,23 @@ mod tests {
                 String::from_utf8_lossy(&out.stdout).into_owned(),
             )
         };
-        let (code, out) = run(" 409183694  Keynote  (14.5)\n");
+        // What the root-owned mas prints: the mas 7 binary's JSON lines, never
+        // the text table (that is Homebrew's wrapper, which is not copied).
+        let old = r#"{"adamID":409183694,"bundleID":"com.apple.iWork.Keynote","name":"Keynote","version":"14.5"}"#;
+        let new = r#"{"adamID":361285480,"bundleID":"com.apple.Keynote","name":"Keynote","version":"16.0"}"#;
+        let (code, out) = run(&format!("{old}\n"));
         assert_eq!(code, Some(1));
         assert!(out.contains("361285480 is not installed: 409183694 left in place"));
         assert!(!out.contains("RAN"));
         // A longer id that merely starts with the new one is not it.
-        let (code, _) = run("3612854801  Other  (1.0)\n");
+        let (code, _) = run(&format!("{}\n", new.replace("361285480", "3612854801")));
         assert_eq!(code, Some(1));
-        let (code, out) = run(" 361285480  Keynote  (16.0)\n 409183694  Keynote  (14.5)\n");
+        // Nor is the id as some other key's value, or as the last key.
+        let (code, _) = run("{\"adamID\":1,\"other\":361285480}\n");
+        assert_eq!(code, Some(1));
+        let (code, _) = run("{\"adamID\":361285480}\n");
+        assert_eq!(code, Some(0));
+        let (code, out) = run(&format!("{new}\n{old}\n"));
         assert_eq!(code, Some(0));
         assert!(out.contains("RAN"));
         assert!(out.trim_end().ends_with("uninstall 409183694"));
