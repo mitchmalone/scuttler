@@ -1575,10 +1575,7 @@ fn check_source(def: &'static SourceDef, bin: &Path) -> UpdateSource {
             }
             match (def.parser)(&stdout) {
                 Ok(items) => (items, None),
-                Err(parse_err) => (
-                    Vec::new(),
-                    Some(last_nonempty_line(&stderr).unwrap_or(parse_err)),
-                ),
+                Err(parse_err) => (Vec::new(), Some(error_line(&stderr).unwrap_or(parse_err))),
             }
         }
     };
@@ -2254,6 +2251,20 @@ fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<S
         }
         out
     })
+}
+
+/// The line of a failed check's stderr that says what went wrong. Most tools
+/// end on it, so that is the last line. mise opens with it and ends on a hint
+/// (`mise ERROR Run with --verbose …`), and a tool behind a mise shim fails
+/// in mise's voice, so mise's first `ERROR` line wins when there is one.
+fn error_line(stderr: &str) -> Option<String> {
+    const MISE: &str = "mise ERROR ";
+    stderr
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(MISE))
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .or_else(|| last_nonempty_line(stderr))
 }
 
 fn last_nonempty_line(s: &str) -> Option<String> {
@@ -3474,6 +3485,32 @@ mod tests {
             load_dismissals(Path::new("/nonexistent/x.json")),
             Dismissals::new()
         );
+    }
+
+    #[test]
+    fn error_line_is_mises_first_error_else_the_last_line() {
+        // pnpm behind a mise shim after a Node upgrade dropped corepack's pnpm
+        // (2026-12-10): the last line is a hint, the first is the cause.
+        let shim = "mise ERROR pnpm is not provided by the active node@24.24.0 (set by ~/.config/mise/config.toml)\n\
+pnpm is provided by: node@24.23.0\n\
+Install it for the active version, or switch to a version that provides it.\n\
+mise ERROR Version: 2026.12.6 macos-arm64 (2026-12-09)\n\
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n";
+        assert_eq!(
+            error_line(shim).as_deref(),
+            Some(
+                "pnpm is not provided by the active node@24.24.0 (set by ~/.config/mise/config.toml)"
+            )
+        );
+        assert_eq!(
+            error_line("Warning: something\nError: no such keg\n\n").as_deref(),
+            Some("Error: no such keg")
+        );
+        assert_eq!(
+            error_line("mise ERROR \nreal reason\n").as_deref(),
+            Some("real reason")
+        );
+        assert_eq!(error_line("\n"), None);
     }
 
     #[test]
