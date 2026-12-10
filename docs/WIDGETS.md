@@ -171,8 +171,12 @@ section per service. `jobs.ts` and `arr.ts` are the worked examples (DECISIONS
 - **Layout:** the widget appears in `bar.layout` as `widget:<id>`; toggle or move it in
   Settings → Bar. Removed widgets keep their slot in the layout, so a re-install lands
   where you left it.
-- **Runtime:** Bun is found on PATH, Homebrew, or `~/.bun`; Node on PATH, Homebrew,
-  Volta/fnm/nvm. Neither → the cell reads `needs bun — brew install oven-sh/bun/bun`.
+- **Runtime:** Bun is found on PATH, Homebrew, `~/.bun` or mise; Node on PATH, Homebrew,
+  Volta/fnm/nvm/mise. Anything else is found by asking your login shell for
+  `command -v bun`, so a version manager scuttler has never heard of still works.
+  The path is checked on every run and looked up again when it has gone, so upgrading
+  or moving a runtime needs no relaunch. Neither → the cell reads
+  `needs bun — brew install oven-sh/bun/bun`.
   Guard your entry point with `if (import.meta.main)` so the file also imports cleanly
   into a test (the reference widgets do; their `view()` halves are under Vitest).
 

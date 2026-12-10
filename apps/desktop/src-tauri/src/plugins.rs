@@ -996,7 +996,7 @@ fn run_stream(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("spawn failed: {e}"))?;
+        .map_err(|e| crate::widgets::spawn_error(&cmd, &e))?;
     let pid = child.id();
     crate::logbook::breadcrumb("plugins", &format!("{id}: service started (pid {pid})"));
     let stdin = child.stdin.take();

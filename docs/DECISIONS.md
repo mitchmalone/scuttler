@@ -5,6 +5,35 @@
 
 ---
 
+### 2026-12-09 · Plugin runtime: the cached path is checked on every use, mise is a known home, and the shell is asked last
+
+- **Context.** On 2026-12-08 10:36 every `.ts` widget and plugin on Mitch's Mac began
+  failing with `spawn failed: No such file or directory (os error 2)` and kept failing
+  for a day. `runtime.rs` located Bun once per process (`OnceLock`) and the app, up
+  since 12-03, held `/opt/homebrew/bin/bun`; Homebrew's bun was then removed (bun had
+  moved to mise on 11-26). The app has launchd's bare PATH, and mise was not in the
+  list of homes, so the bun in daily use was one scuttler could not see.
+- **Decision.** Three changes in `runtime.rs`, one in the message.
+  - _Checked on use._ The cached runtime is returned only while its file is still
+    executable (one `stat` per spawn); otherwise it is looked for again. Finding nothing
+    is remembered for 60 seconds, so a Mac with no runtime does not search on every tick.
+  - _mise._ `~/.local/share/mise/installs/{bun,node}/<version>/bin`, newest first,
+    beside Volta, fnm and nvm.
+  - _The shell, last._ When no known home has it: `$SHELL -lic 'command -v bun'`
+    (`/bin/zsh` without `$SHELL`), five-second timeout, the last output line that is an
+    executable file. `-lic` because version managers are set up in rc files, the same
+    flags the terminal hand-off uses. Order stays Bun before Node: known homes for bun,
+    the shell for bun, then the same for node.
+  - _The message._ `spawn failed: <program>: <error>`, so a missing runtime reads as one.
+- **Why.** A list of version managers is always one behind; the user's shell is the
+  one place that already knows. It stays last because it costs ~200 ms and runs the
+  user's rc files; the known homes answer with a few `stat`s. Nothing new is resident:
+  no watcher, no timer, one child at most per lookup.
+- **Alternatives.** Re-resolve only after an ENOENT spawn (every caller would need the
+  retry, and the first tick still fails). Ask the shell first (slower on every cold
+  start, for the common case the list already covers). Use mise's shims (a shim adds
+  mise's own startup to every tick). Bundle Bun (weight, and the user's own is the point).
+
 ### 2026-12-03 · Updates: a superseded App Store app gets a row of its own; the root rule widens to install, get and uninstall one id
 
 - **Context.** Apple replaced Pages, Numbers and Keynote 14.5 with new apps under new
