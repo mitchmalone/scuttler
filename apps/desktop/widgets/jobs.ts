@@ -5,9 +5,12 @@
 // { id, type, label, settings }), complete ones only (DECISIONS 2026-11-27).
 // Three types for now:
 //
-// - github: the latest run of every active workflow in the repos you pushed
-//   to most recently, plus pinned ones. Credentials piggyback on the GitHub
-//   CLI (`gh auth token`) unless a token is pasted.
+// - github: the latest run of every active workflow in every repo you can
+//   reach, less the ones listed in Hide. Which repos have workflows is looked
+//   up every 15 minutes; their runs are asked for on every tick with the
+//   ETag of the last answer, so an unchanged repo costs no rate limit.
+//   Credentials piggyback on the GitHub CLI (`gh auth token`) unless a token
+//   is pasted.
 // - dagu: the latest run of each DAG on a Dagu server (`/api/v1/dags`, an API
 //   key as a bearer token). Suspended DAGs, DAGs that never ran and the ones
 //   listed in Hide are left out.
@@ -27,9 +30,9 @@ import type {
   WidgetTone,
   WidgetView,
 } from '@scuttler/tui/bar/types'
-import { readFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 
 /** Thrown when the fix is the user's (a rejected key): its section says so. */
 export class SetupNeeded extends Error {
@@ -71,7 +74,7 @@ export function manifest() {
   return {
     id: 'jobs',
     name: 'Jobs',
-    interval: 120,
+    interval: 60,
     zone: 'right',
     icon: 'activity',
     timeout: 30,
@@ -89,9 +92,9 @@ export function manifest() {
             secret: true,
           },
           {
-            key: 'GITHUB_REPOS',
-            label: 'Pinned repos',
-            hint: 'owner/repo, comma separated: watched on top of your 10 most recently pushed',
+            key: 'GITHUB_HIDE',
+            label: 'Hide',
+            hint: 'repos to leave out, comma separated: repo, owner/repo or owner/*',
           },
         ],
         requires: [
@@ -182,11 +185,6 @@ export function parseList(raw: string | undefined): string[] {
         .filter(Boolean),
     ),
   ]
-}
-
-/** `owner/repo,owner/repo` → the well-formed ones, deduped. */
-export function parseRepos(raw: string | undefined): string[] {
-  return parseList(raw).filter((s) => /^[\w.-]+\/[\w.-]+$/.test(s))
 }
 
 /** SCUTTLER_SERVICES, defensively: anything malformed is dropped. */
@@ -309,8 +307,14 @@ export function view(reads: Read[], now = Date.now()): WidgetView {
 // ---- github -------------------------------------------------------------
 
 const GH_API = 'https://api.github.com'
-const GH_RECENT = 10
 const GH_RUNS_PER_REPO = 100
+/** How often the repos and their workflow lists are looked up again. */
+const GH_DISCOVER_MS = 15 * 60_000
+/** Requests in flight at once: well under GitHub's limit of 100. */
+const GH_POOL = 24
+/** Pages of 100 repos read at most. */
+const GH_REPO_PAGES = 10
+const GH_AFFILIATION = 'owner,collaborator,organization_member'
 
 const GH_TONES: Record<string, WidgetTone> = {
   success: 'ok',
@@ -442,6 +446,290 @@ async function ghCliToken(): Promise<string | null> {
   return null
 }
 
+/** A fresh answer with its ETag, or "same as the ETag you sent". */
+export type GhResult<T> =
+  { fresh: true; body: T; etag: string | null } | { fresh: false }
+
+/** One GET against the GitHub API, conditional when an ETag is passed. */
+export type GhGet = <T>(
+  path: string,
+  etag?: string | null,
+) => Promise<GhResult<T>>
+
+export type Repo = {
+  full_name: string
+  pushed_at?: string | null
+  archived?: boolean
+}
+
+/** What is remembered about one repo between ticks. */
+export type RepoState = {
+  /** The repo's last push when its workflows were last read. */
+  pushedAt: string
+  /** Workflow files it has, active or not. */
+  workflows: number
+  /** Ids of the workflows GitHub will still run. */
+  active: number[]
+  workflowsEtag?: string | null
+  /** The ETag `runs` was read under. */
+  etag?: string | null
+  runs?: RunItem[]
+}
+
+/** One GitHub service's memory: what to watch, and what each repo last said. */
+export type GithubState = {
+  /** Epoch ms of the last discovery. */
+  at: number
+  /** The Hide list that discovery ran with. */
+  hide: string
+  repos: Record<string, RepoState>
+}
+
+/** Whether a Hide list names this repo: `repo`, `owner/repo` or `owner/*`. */
+export function hidesRepo(hide: string[], fullName: string): boolean {
+  const full = fullName.toLowerCase()
+  const [owner, name] = full.split('/')
+  return hide.some((raw) => {
+    const h = raw.toLowerCase()
+    return h === full || h === name || h === `${owner}/*`
+  })
+}
+
+/** `fn` over `items`, at most `n` at a time, results in order. */
+async function pooled<T, R>(
+  items: T[],
+  n: number,
+  fn: (item: T) => Promise<R>,
+): Promise<R[]> {
+  const out = new Array<R>(items.length)
+  let next = 0
+  const worker = async () => {
+    while (next < items.length) {
+      const i = next++
+      out[i] = await fn(items[i] as T)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(n, items.length) }, worker))
+  return out
+}
+
+const sameIds = (a: number[], b: number[]) =>
+  a.length === b.length && a.every((id) => b.includes(id))
+
+/**
+ * Which repos have workflows. Every repo you can reach is listed; archived
+ * and hidden ones are dropped. A repo with no workflow file can only gain one
+ * by a push, so it is read again only when its last push moves; the others
+ * are asked each time, by ETag. A repo whose workflows can't be read keeps
+ * what was known, or is left for the next discovery.
+ */
+export async function discover(
+  get: GhGet,
+  prev: GithubState | undefined,
+  hide: string[],
+  now = Date.now(),
+): Promise<GithubState> {
+  const listed: Repo[] = []
+  for (let page = 1; page <= GH_REPO_PAGES; page++) {
+    const res = await get<Repo[]>(
+      `/user/repos?sort=pushed&per_page=100&page=${page}&affiliation=${GH_AFFILIATION}`,
+    )
+    const batch = res.fresh ? (res.body ?? []) : []
+    listed.push(...batch)
+    if (batch.length < 100) break
+  }
+  const repos: Record<string, RepoState> = {}
+  await pooled(
+    listed.filter((r) => !r.archived && !hidesRepo(hide, r.full_name)),
+    GH_POOL,
+    async (r) => {
+      const name = r.full_name
+      const pushedAt = r.pushed_at ?? ''
+      const old = prev?.repos[name]
+      if (old && !old.workflows && old.pushedAt === pushedAt) {
+        repos[name] = old
+        return
+      }
+      try {
+        const res = await get<{ workflows?: Workflow[] }>(
+          `/repos/${name}/actions/workflows?per_page=100`,
+          old?.workflowsEtag,
+        )
+        if (!res.fresh) {
+          if (old) repos[name] = { ...old, pushedAt }
+          return
+        }
+        const workflows = res.body.workflows ?? []
+        const active = [...activeWorkflows(workflows)]
+        // The runs kept are the active workflows' own: a changed set is read again.
+        const kept =
+          old && sameIds(old.active, active)
+            ? { etag: old.etag, runs: old.runs }
+            : {}
+        repos[name] = {
+          pushedAt,
+          workflows: workflows.length,
+          active,
+          workflowsEtag: res.etag,
+          ...kept,
+        }
+      } catch (e) {
+        if (e instanceof SetupNeeded) throw e
+        if (old) repos[name] = old
+      }
+    },
+  )
+  return { at: now, hide: hide.join(','), repos }
+}
+
+/**
+ * The latest run of every active workflow in every watched repo. Each repo
+ * is asked with the ETag of its last answer and its remembered runs stand
+ * when GitHub says nothing changed; `state` is updated in place with what
+ * came back. One unreachable repo is a grey row; all of them is the error.
+ */
+export async function pollRuns(
+  get: GhGet,
+  state: GithubState,
+  hide: string[] = [],
+): Promise<RunItem[]> {
+  const watched = Object.entries(state.repos).filter(
+    ([name, r]) => r.active.length > 0 && !hidesRepo(hide, name),
+  )
+  let firstError: unknown = null
+  let failed = 0
+  const runs = await pooled(
+    watched,
+    GH_POOL,
+    async ([repo, r]): Promise<RunItem[]> => {
+      try {
+        const res = await get<{ workflow_runs?: WorkflowRun[] }>(
+          `/repos/${repo}/actions/runs?per_page=${GH_RUNS_PER_REPO}`,
+          r.runs ? r.etag : null,
+        )
+        if (!res.fresh) return r.runs ?? []
+        const list = res.body.workflow_runs ?? []
+        // A full page can leave out a workflow that last ran long ago
+        // behind busier ones; ask for those directly.
+        if (list.length === GH_RUNS_PER_REPO) {
+          const known = r.active.map((id) => ({ id, state: 'active' }))
+          const rest = await Promise.all(
+            missingWorkflows(known, list).map(async (id) => {
+              const one = await get<{ workflow_runs?: WorkflowRun[] }>(
+                `/repos/${repo}/actions/workflows/${id}/runs?per_page=1`,
+              )
+              return one.fresh ? one.body.workflow_runs?.[0] : undefined
+            }),
+          )
+          list.push(...rest.filter((run): run is WorkflowRun => run != null))
+        }
+        r.runs = latestPerWorkflow(repo, list, new Set(r.active))
+        r.etag = res.etag
+        return r.runs
+      } catch (e) {
+        if (e instanceof SetupNeeded) throw e
+        firstError ??= e
+        failed++
+        return [
+          {
+            repo,
+            workflow: 'could not read runs',
+            state: 'unknown',
+            url: `https://github.com/${repo}/actions`,
+            createdAt: '',
+          },
+        ]
+      }
+    },
+  )
+  if (failed > 0 && failed === watched.length) throw firstError
+  return runs.flat()
+}
+
+/**
+ * This service's state, looked up again when it is missing, older than
+ * `GH_DISCOVER_MS`, or made with another Hide list. A discovery that fails
+ * leaves the known repos watched and is tried again on the next tick.
+ */
+export async function githubState(
+  get: GhGet,
+  prev: GithubState | undefined,
+  hide: string[],
+  now = Date.now(),
+): Promise<GithubState> {
+  const due =
+    !prev || prev.hide !== hide.join(',') || now - prev.at >= GH_DISCOVER_MS
+  if (!due) return prev
+  try {
+    return await discover(get, prev, hide, now)
+  } catch (e) {
+    if (e instanceof SetupNeeded || !prev) throw e
+    return prev
+  }
+}
+
+type Cache = { github: Record<string, GithubState> }
+
+function cachePath(): string {
+  const base =
+    process.env.XDG_CACHE_HOME ??
+    join(homedir(), process.platform === 'darwin' ? 'Library/Caches' : '.cache')
+  return join(base, 'scuttler', 'widgets', 'jobs.json')
+}
+
+function readCache(): Cache {
+  try {
+    const raw = JSON.parse(readFileSync(cachePath(), 'utf8')) as Cache | null
+    if (raw && typeof raw.github === 'object' && raw.github) return raw
+  } catch {
+    // no cache yet, or an unreadable one: start clean
+  }
+  return { github: {} }
+}
+
+function writeCache(cache: Cache): void {
+  try {
+    const path = cachePath()
+    mkdirSync(dirname(path), { recursive: true })
+    writeFileSync(`${path}.tmp`, JSON.stringify(cache), { mode: 0o600 })
+    renameSync(`${path}.tmp`, path)
+  } catch {
+    // the cache saves requests; a read-only home must not fail the tick
+  }
+}
+
+/** GitHub over fetch. Only a 401 is the user's to fix: a 403 can be one repo. */
+function ghGet(token: string): GhGet {
+  return async <T>(
+    path: string,
+    etag?: string | null,
+  ): Promise<GhResult<T>> => {
+    const res = await fetch(GH_API + path, {
+      headers: {
+        'User-Agent': UA,
+        Authorization: `Bearer ${token}`,
+        Accept: 'application/vnd.github+json',
+        'X-GitHub-Api-Version': '2022-11-28',
+        ...(etag ? { 'If-None-Match': etag } : {}),
+      },
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+    })
+    if (res.status === 304) return { fresh: false }
+    if (res.status === 401) {
+      throw new SetupNeeded(
+        'GitHub rejected the credentials: sign in again',
+        'gh auth login',
+      )
+    }
+    if (!res.ok) throw new Error(`api.github.com answered ${res.status}`)
+    return {
+      fresh: true,
+      body: (await res.json()) as T,
+      etag: res.headers.get('etag'),
+    }
+  }
+}
+
 async function readGithub(service: Service): Promise<Item[]> {
   const token = service.settings.GITHUB_TOKEN || (await ghCliToken())
   if (!token) {
@@ -450,72 +738,16 @@ async function readGithub(service: Service): Promise<Item[]> {
       'gh auth login',
     )
   }
-  const gh = <T>(path: string) =>
-    getJson<T>(
-      GH_API + path,
-      {
-        Authorization: `Bearer ${token}`,
-        Accept: 'application/vnd.github+json',
-        'X-GitHub-Api-Version': '2022-11-28',
-      },
-      () =>
-        new SetupNeeded(
-          'GitHub rejected the credentials: sign in again',
-          'gh auth login',
-        ),
-    )
-  const mine = await gh<{ full_name: string }[]>(
-    `/user/repos?sort=pushed&per_page=${GH_RECENT}&affiliation=owner,collaborator,organization_member`,
-  )
-  const repos = [
-    ...new Set([
-      ...parseRepos(service.settings.GITHUB_REPOS),
-      ...mine.map((r) => r.full_name),
-    ]),
-  ]
-  const runs = (
-    await Promise.all(
-      repos.map(async (repo): Promise<RunItem[]> => {
-        try {
-          const [{ workflow_runs }, { workflows }] = await Promise.all([
-            gh<{ workflow_runs: WorkflowRun[] }>(
-              `/repos/${repo}/actions/runs?per_page=${GH_RUNS_PER_REPO}`,
-            ),
-            gh<{ workflows: Workflow[] }>(
-              `/repos/${repo}/actions/workflows?per_page=100`,
-            ),
-          ])
-          const list = workflow_runs ?? []
-          // A full page can leave out a workflow that last ran long ago
-          // behind busier ones; ask for those directly.
-          if (list.length === GH_RUNS_PER_REPO) {
-            const rest = await Promise.all(
-              missingWorkflows(workflows ?? [], list).map((id) =>
-                gh<{ workflow_runs: WorkflowRun[] }>(
-                  `/repos/${repo}/actions/workflows/${id}/runs?per_page=1`,
-                ).then((r) => r.workflow_runs?.[0]),
-              ),
-            )
-            list.push(...rest.filter((r): r is WorkflowRun => r != null))
-          }
-          return latestPerWorkflow(repo, list, activeWorkflows(workflows ?? []))
-        } catch (e) {
-          if (e instanceof SetupNeeded) throw e
-          // One unreachable repo (renamed, no access) is a grey row.
-          return [
-            {
-              repo,
-              workflow: 'could not read runs',
-              state: 'unknown',
-              url: `https://github.com/${repo}/actions`,
-              createdAt: '',
-            },
-          ]
-        }
-      }),
-    )
-  ).flat()
-  return githubItems(runs)
+  const get = ghGet(token)
+  const hide = parseList(service.settings.GITHUB_HIDE)
+  const cache = readCache()
+  const state = await githubState(get, cache.github[service.id], hide)
+  try {
+    return githubItems(await pollRuns(get, state, hide))
+  } finally {
+    cache.github[service.id] = state
+    writeCache(cache)
+  }
 }
 
 // ---- dagu ---------------------------------------------------------------

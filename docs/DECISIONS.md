@@ -5,6 +5,39 @@
 
 ---
 
+### 2026-12-09 · Jobs: GitHub watches every repo with a workflow, asked by ETag; Hide replaces Pinned repos
+
+- **Context.** The GitHub service read the 10 most recently pushed repos plus a pinned
+  list. A scheduled run is not a push, so a cron job failing in a quiet repo was never
+  asked about unless the repo was pinned: the pin was a patch for how repos were found,
+  not something a user wants. There was also no way to leave a repo out (a recently
+  pushed one could not be removed), and every tick repeated both the repo list and each
+  repo's workflow list.
+- **Decision.** Two cadences, one cache file (`~/Library/Caches/scuttler/widgets/jobs.json`,
+  0600, per service id).
+  - _Discovery, every 15 minutes._ List every repo the credentials reach, drop archived
+    and hidden ones, and read each repo's workflow list. A repo with no workflow file can
+    only gain one by a push, so it is read again only when its last push moves; a repo
+    that has workflows is asked each time by ETag, since a workflow can be switched off
+    without a push. A failed discovery keeps the known repos and is retried next tick.
+  - _Polling, every tick (now 60 s, was 120)._ One runs request per repo with an active
+    workflow, sent with the ETag of its last answer. A 304 keeps the remembered runs and
+    does not count against the rate limit (checked 2026-12-09: a repeat request left
+    `x-ratelimit-used` where it was). On Mitch's account: 212 repos, 35 watched; the
+    first tick used 253 requests and took 15 s at 12 in flight (now 24), the next used
+    none and took 1.3 s.
+  - _Hide._ `GITHUB_HIDE` takes `repo`, `owner/repo` or `owner/*`, as Dagu's Hide does
+    for DAGs. `GITHUB_REPOS` is gone; a value left in the config is ignored, and the
+    0.9.0 migration that carries it is left as shipped.
+  - _Only a 401 is "sign in again"._ A 403 can be one repo (an organisation that has not
+    authorised the token), so it is that repo's grey row, not the service's error.
+- **Rejected.** Skipping a workflow until its next scheduled time: a request covers a
+  whole repo, not a workflow; a scheduled workflow can also be run by hand, re-run or
+  pushed; and it needs every workflow file fetched and its cron parsed. The ETag gives
+  the same saving and cannot skip a run that happened.
+- **Consequence.** The card shows more: every repo with a workflow, including old
+  failures in repos nobody has pushed to for months. Hide is the answer to those.
+
 ### 2026-12-03 · Updates: a superseded App Store app gets a row of its own; the root rule widens to install, get and uninstall one id
 
 - **Context.** Apple replaced Pages, Numbers and Keynote 14.5 with new apps under new
