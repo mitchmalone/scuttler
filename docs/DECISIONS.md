@@ -5,6 +5,47 @@
 
 ---
 
+### 2026-12-15 · Scratchpad: a wide, pinned tenant of the launcher window; pads are markdown files
+
+- **Context.** Short notes get written and pasted between apps all day; clipboard
+  history holds what was copied, not what is being drafted. Mitch chose the shape from
+  three mock-ups: one pane, numbered pad tabs, a switch between the markdown text and
+  its preview, 860 x 600.
+- **Decision (where it lives).** A tenant of the launcher window (`scratchpad ⏎`), not a
+  second window. A second webview would be resident for a feature most summons never
+  touch; the tenant costs nothing until it is opened (invariant 12, the weight budget).
+  The price: the launcher and the scratchpad are never on screen together. The summon
+  hotkey, pressed while the scratchpad shows, swaps it for a fresh prompt.
+- **Decision (wide and pinned, no new command for it).** `resize_panel` gains two
+  optional fields, `width` and `pinned` (invariant 3: a field, not a command). The panel
+  widens and narrows about its centre. `pinned` makes losing key status not hide the
+  panel, so it stays while text is pasted into another app; Esc, its own hotkey and the
+  summon hotkey still close it. Every hide and every later `resize_panel` clears it, so
+  it cannot outlast its tenant. Only the scratchpad asks for either.
+- **Decision (files, four commands, 89).** A pad is
+  `~/.config/scuttler/scratchpad/<name>.md`: plain files the user can grep, edit or sync.
+  `scratchpad_list`, `scratchpad_write`, `scratchpad_rename`, `scratchpad_delete`, granted
+  to the panel window only. Rust checks every name (one path component, no leading dot,
+  48 characters) and caps a pad at 1 MB. Tabs are ordered by file creation time, so no
+  order file exists; rename is its own command because write-then-delete would move the
+  tab. Nothing is read until the panel opens, nothing is watched, and opening it writes
+  nothing: a new pad becomes a file with its first character.
+- **Decision (the hotkey).** `scratchpad.hotkey`, optional, no default, recorded in
+  Settings → Launcher. Until one is recorded nothing is registered. One equal to the
+  summon hotkey is ignored.
+- **Decision (markdown).** `parseMarkdownLite` gains task items and quotes and
+  `AskMarkdown` renders them; a preview task box is a button that flips its source line
+  (`toggleTask`). The editor is a textarea over a line-tinted copy of the same text
+  (`lineKinds`): no editor dependency.
+- **Not chosen.** A split view (too wide, half redundant for short notes); a bar drawer
+  with in-place rendering (a real editor and a new window type); SQLite rows (locks the
+  notes in); moving a deleted pad to the Trash (delete asks for the key twice instead).
+- **Not yet verified.** Everything native: pinning, widening about the centre, the two
+  hotkeys' interplay, and copy and paste keys in the textarea. The live checklist is in
+  the backlog item.
+
+---
+
 ### 2026-12-09 · Jobs: GitHub watches every repo with a workflow, asked by ETag; Hide replaces Pinned repos
 
 - **Context.** The GitHub service read the 10 most recently pushed repos plus a pinned

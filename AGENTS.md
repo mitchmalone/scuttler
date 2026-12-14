@@ -113,7 +113,7 @@ on` in a terminal; the text is identical either way. The app only runs `sudo -n`
 3. **A deliberate IPC surface.** Every Tauri command is thin, typed, and recorded in
    DECISIONS when added; the count is a liability to be justified, not a handful — a
    command that could be an event, a field on an existing snapshot, or a plugin
-   `host.send` message should be that instead (85 registered, DECISIONS 2026-11-30).
+   `host.send` message should be that instead (89 registered, DECISIONS 2026-12-15).
    Each window is granted only the commands it calls (`src-tauri/permissions/`,
    `capabilities/`): a new command needs a grant, and one that changes consent,
    installs, removes or stores a secret is the settings window's alone.

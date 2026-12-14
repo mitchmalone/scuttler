@@ -360,9 +360,40 @@ pub async fn bar_switch_workspace(ws: String) -> CmdResult<()> {
     crate::bar::switch_workspace(&ws)
 }
 
+/// `width` and `pinned` are a wide tenant's (the scratchpad's): fields here instead of
+/// a second command (invariant 3). Left out, the panel is the prompt's width and hides
+/// on a click elsewhere, as it always has.
 #[tauri::command]
-pub fn resize_panel(app: AppHandle, height: f64) -> CmdResult<()> {
-    panel::resize(&app, height)
+pub fn resize_panel(
+    app: AppHandle,
+    height: f64,
+    width: Option<f64>,
+    pinned: Option<bool>,
+) -> CmdResult<()> {
+    panel::resize(&app, height, width, pinned.unwrap_or(false))
+}
+
+// ---- Scratchpad (scratchpad.rs, DECISIONS 2026-12-15) ----------------------
+
+/// Every pad with its text, oldest first. Read when the panel opens, never before.
+#[tauri::command]
+pub fn scratchpad_list() -> CmdResult<Vec<crate::scratchpad::Pad>> {
+    crate::scratchpad::list(&crate::scratchpad::dir())
+}
+
+#[tauri::command]
+pub fn scratchpad_write(name: String, content: String) -> CmdResult<()> {
+    crate::scratchpad::write(&crate::scratchpad::dir(), &name, &content)
+}
+
+#[tauri::command]
+pub fn scratchpad_rename(from: String, to: String) -> CmdResult<()> {
+    crate::scratchpad::rename(&crate::scratchpad::dir(), &from, &to)
+}
+
+#[tauri::command]
+pub fn scratchpad_delete(name: String) -> CmdResult<()> {
+    crate::scratchpad::delete(&crate::scratchpad::dir(), &name)
 }
 
 #[tauri::command]

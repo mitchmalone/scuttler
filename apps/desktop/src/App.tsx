@@ -67,6 +67,7 @@ import { ClipboardPanelContainer } from './panels/ClipboardPanelContainer'
 import { DnsPanelContainer } from './panels/DnsPanelContainer'
 import { HelpPanelContainer } from './panels/HelpPanelContainer'
 import { PluginsPanelContainer } from './panels/PluginsPanelContainer'
+import { ScratchpadPanelContainer } from './panels/ScratchpadPanelContainer'
 import { ScreenshotsPanelContainer } from './panels/ScreenshotsPanelContainer'
 import { ThemePanelContainer } from './panels/ThemePanelContainer'
 import { WifiPanelContainer } from './panels/WifiPanelContainer'
@@ -88,6 +89,10 @@ const SCRIPT_DEBOUNCE_MS = 120
 const PANEL_MODE_HEIGHT = 480
 /** First-launch setup: one question per screen, with room for the real bar. */
 const SETUP_HEIGHT = 500
+/** The scratchpad is the one wide tenant, and the one that stays open when focus
+ * goes to another app (`pinned`, panel.rs): notes get pasted between apps. */
+const SCRATCHPAD_PANEL = 'scratchpad'
+const SCRATCHPAD_SHAPE = { width: 860, height: 600, pinned: true }
 /** How long a "Copied …" confirmation row stays before the panel hides itself. */
 const TOAST_MS = 1100
 /** Rows' worth of height a `?` conversation gets: pinned question in the header,
@@ -104,6 +109,7 @@ const PANEL_COMPONENTS: Record<string, React.FC<{ onClose: () => void }>> = {
   aerospace: AerospacePanelContainer,
   audio: AudioPanelContainer,
   clipboard: ClipboardPanelContainer,
+  scratchpad: ScratchpadPanelContainer,
   screenshots: ScreenshotsPanelContainer,
   help: HelpPanelContainer,
   plugins: PluginsPanelContainer,
@@ -169,6 +175,7 @@ const DEFAULT_CONFIG: Config = {
   widgets: {},
   plugins: { disabled: [] },
   updates: undefined,
+  scratchpad: undefined,
   wallpaper: undefined,
   focusWallpaper: undefined,
 }
@@ -635,7 +642,10 @@ export default function App() {
         : panelMode
           ? PANEL_MODE_HEIGHT
           : INPUT_HEIGHT + rowCount * ROW_HEIGHT + BORDER
-    invoke('resize_panel', { height }).catch(console.error)
+    invoke(
+      'resize_panel',
+      panelMode === SCRATCHPAD_PANEL ? SCRATCHPAD_SHAPE : { height },
+    ).catch(console.error)
   }, [rowCount, panelMode])
 
   // Runs after the commit that rendered the new results — the §7 keystroke budget.
@@ -955,6 +965,15 @@ export default function App() {
     return (
       <div className="panel panel-mode onboarding-mode">
         <OnboardingPanelContainer onClose={closePanel} />
+      </div>
+    )
+  }
+
+  if (panelMode === SCRATCHPAD_PANEL) {
+    // No breadcrumb row: the pad tabs are the header.
+    return (
+      <div className="panel panel-mode">
+        <ScratchpadPanelContainer />
       </div>
     )
   }

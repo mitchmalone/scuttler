@@ -53,6 +53,7 @@ mod power;
 mod rename;
 mod rules;
 mod runtime;
+mod scratchpad;
 mod screens;
 mod screenshots;
 mod scripts;
@@ -112,6 +113,8 @@ pub struct AppState {
     pub scripts: RwLock<Vec<scripts::ScriptInfo>>,
     pub summon: RwLock<tauri_plugin_global_shortcut::Shortcut>,
     pub custom_shortcuts: RwLock<Vec<shortcut::CustomShortcut>>,
+    /// The scratchpad's own hotkey; None until the user records one.
+    pub scratchpad_hotkey: RwLock<Option<tauri_plugin_global_shortcut::Shortcut>>,
 }
 
 pub fn run() {
@@ -177,6 +180,10 @@ pub fn run() {
             commands::audio_set_muted,
             commands::audio_set_default,
             commands::resize_panel,
+            commands::scratchpad_list,
+            commands::scratchpad_write,
+            commands::scratchpad_rename,
+            commands::scratchpad_delete,
             commands::reindex,
             commands::execute,
             commands::run_bang,
@@ -241,6 +248,7 @@ pub fn run() {
                 scripts: RwLock::new(Vec::new()),
                 summon: RwLock::new("Alt+Space".parse().expect("default hotkey parses")),
                 custom_shortcuts: RwLock::new(Vec::new()),
+                scratchpad_hotkey: RwLock::new(None),
             });
 
             panel::init(app.handle())?;

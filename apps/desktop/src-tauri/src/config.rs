@@ -303,6 +303,17 @@ pub struct Config {
     pub focus_wallpaper: FocusWallpaperConfig,
     /// scuttler's own updates (selfupdate.rs, DECISIONS 2026-09-16).
     pub updates: UpdatesConfig,
+    /// The scratchpad (`scratchpad ⏎`, DECISIONS 2026-12-15).
+    pub scratchpad: ScratchpadConfig,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
+#[serde(default, rename_all = "camelCase")]
+pub struct ScratchpadConfig {
+    /// A global hotkey that opens the scratchpad directly, e.g. "Alt+Space". None by
+    /// default: until one is recorded nothing is registered, and `scratchpad ⏎` in the
+    /// launcher is the way in.
+    pub hotkey: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -398,6 +409,7 @@ impl Default for Config {
             desktop: serde_json::Value::Object(Default::default()),
             machine: MachineConfig::default(),
             updates: UpdatesConfig::default(),
+            scratchpad: ScratchpadConfig::default(),
             appearance: AppearanceConfig::default(),
             color_loupe: false,
             color_loupe_zoom: 8,
@@ -825,7 +837,10 @@ pub fn watch(app: AppHandle) {
                         *cfg = new_config.clone();
                         old
                     };
-                    if old.hotkey != new_config.hotkey || old.shortcuts != new_config.shortcuts {
+                    if old.hotkey != new_config.hotkey
+                        || old.shortcuts != new_config.shortcuts
+                        || old.scratchpad != new_config.scratchpad
+                    {
                         crate::shortcut::sync(&app, &new_config);
                     }
                     if old.launch_at_login != new_config.launch_at_login {

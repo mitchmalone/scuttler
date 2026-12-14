@@ -136,7 +136,14 @@ function renderSpans(spans: Span[]) {
 
 /** Markdown-lite blocks → DOM. Exported so anything else that shows agent prose
  * (a future card, the help panel) renders it identically. */
-export function AskMarkdown({ text }: { text: string }) {
+export function AskMarkdown({
+  text,
+  onToggleTask,
+}: {
+  text: string
+  /** Given, task boxes are buttons that report their 0-based source line. */
+  onToggleTask?: (line: number) => void
+}) {
   return (
     <>
       {parseMarkdownLite(text).map((block, i) => {
@@ -161,6 +168,34 @@ export function AskMarkdown({ text }: { text: string }) {
                 style={{ paddingLeft: 14 + block.indent * 14 }}
               >
                 • {renderSpans(block.spans)}
+              </div>
+            )
+          case 'task':
+            return (
+              <div
+                key={i}
+                className={`md-li md-task${block.checked ? ' md-task-done' : ''}`}
+                style={{ paddingLeft: block.indent * 14 }}
+              >
+                {onToggleTask ? (
+                  <button
+                    type="button"
+                    className="md-box"
+                    role="checkbox"
+                    aria-checked={block.checked}
+                    aria-label={block.spans.map((s) => s.text).join('')}
+                    onClick={() => onToggleTask(block.line)}
+                  />
+                ) : (
+                  <span className="md-box" aria-hidden />
+                )}
+                <span className="md-task-text">{renderSpans(block.spans)}</span>
+              </div>
+            )
+          case 'quote':
+            return (
+              <div key={i} className="md-quote">
+                {renderSpans(block.spans)}
               </div>
             )
           case 'numbered':

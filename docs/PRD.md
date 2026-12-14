@@ -160,6 +160,13 @@ A changeCount poll (800ms) records textual clips into SQLite (cap 200, dedupe-to
 
 A launch-mode query that parses as arithmetic (`2*(14.5+3)`, `+ - * / % ^`, parens) shows its result as the top row; Enter copies. Pure TS evaluator on the hot path — no eval, no subprocess.
 
+### 5.8 Scratchpad (0.9.1)
+
+`scratchpad ⏎` opens numbered markdown pads in a wider panel (860 x 600): one pane,
+`⌘P` switches text and preview. Pads are files in `~/.config/scuttler/scratchpad/`. It
+stays open when focus leaves and hides on Esc. An optional global hotkey, none by
+default (DECISIONS 2026-12-15).
+
 ## 6. Technical architecture
 
 ### 6.1 Stack (decided)
