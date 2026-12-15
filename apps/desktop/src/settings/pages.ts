@@ -226,6 +226,13 @@ export const SEARCH_INDEX: readonly SearchEntry[] = [
   },
   {
     page: 'launcher',
+    section: 'Scratchpad',
+    label: 'Scratchpad hotkey',
+    hint: 'Optional. Opens the scratchpad from anywhere.',
+    terms: ['shortcut', 'keybinding', 'notes', 'markdown', 'pad'],
+  },
+  {
+    page: 'launcher',
     section: 'Summon',
     label: 'Launch at login',
     terms: ['startup', 'login item'],

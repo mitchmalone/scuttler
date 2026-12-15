@@ -1,3 +1,5 @@
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use tauri::{AppHandle, Emitter, LogicalPosition, Manager};
 use tauri_nspanel::{
     tauri_panel, CollectionBehavior, ManagerExt, Panel, PanelLevel, StyleMask, WebviewWindowExt,
@@ -6,6 +8,14 @@ use tauri_nspanel::{
 use crate::error::{CmdError, CmdResult};
 
 pub const PANEL_WIDTH: f64 = 640.0;
+/// The widest a tenant may ask for (`resize`); the scratchpad's 860 is the only wide one.
+const PANEL_WIDTH_MAX: f64 = 1200.0;
+
+/// The tenant showing asked to outlive a click elsewhere (the scratchpad: notes are
+/// pasted between apps, DECISIONS 2026-12-15). While set, losing key status does not
+/// hide the panel; Esc and the hotkeys still do. Cleared by every hide and by the
+/// next `resize` that does not ask for it, so it never outlasts its tenant.
+static PINNED: AtomicBool = AtomicBool::new(false);
 
 tauri_panel! {
     panel!(ScuttlerPanel {
@@ -67,6 +77,9 @@ pub fn init(app: &AppHandle) -> CmdResult<()> {
     let events = ScuttlerPanelEvents::new();
     let handle = app.clone();
     events.window_did_resign_key(move |_notification| {
+        if PINNED.load(Ordering::Relaxed) {
+            return;
+        }
         if let Ok(panel) = handle.get_webview_panel("main") {
             if panel.is_visible() {
                 panel.hide();
@@ -85,10 +98,26 @@ pub fn toggle(app: &AppHandle) {
     let Ok(panel) = app.get_webview_panel("main") else {
         return;
     };
-    if panel.is_visible() {
+    // A pinned tenant is on screen but is not the prompt: the summon hotkey swaps it
+    // for a fresh prompt instead of hiding it.
+    if panel.is_visible() && !PINNED.load(Ordering::Relaxed) {
         hide(app);
     } else {
         show(app);
+    }
+}
+
+/// A tenant's own hotkey (the scratchpad's, shortcut.rs): hide it if it is the pinned
+/// tenant on screen, otherwise summon straight into it, as `open_panel` does.
+pub fn toggle_tenant(app: &AppHandle, id: &str) {
+    let Ok(panel) = app.get_webview_panel("main") else {
+        return;
+    };
+    if panel.is_visible() && PINNED.load(Ordering::Relaxed) {
+        hide(app);
+    } else {
+        show(app);
+        let _ = app.emit("open-panel", id);
     }
 }
 
@@ -136,6 +165,7 @@ pub fn hide(app: &AppHandle) {
     let Ok(panel) = app.get_webview_panel("main") else {
         return;
     };
+    PINNED.store(false, Ordering::Relaxed);
     panel.hide();
     let _ = app.emit("panel-hidden", crate::timing::stamp());
 }
@@ -148,18 +178,35 @@ fn position_on_mouse_screen(app: &AppHandle) {
         return;
     };
     let (screen, _) = crate::screens::under_mouse();
-    let x = screen.x + (screen.width - PANEL_WIDTH) / 2.0;
+    // The window's own width, not PANEL_WIDTH: a wide tenant may still be showing, and
+    // `resize` narrows about the centre afterwards.
+    let width = logical_width(&window).unwrap_or(PANEL_WIDTH);
+    let x = screen.x + (screen.width - width) / 2.0;
     let y = screen.y + screen.height * 0.30;
     let _ = window.set_position(LogicalPosition::new(x, y));
 }
 
+fn logical_width(window: &tauri::WebviewWindow) -> Option<f64> {
+    let scale = window.scale_factor().ok()?;
+    Some(window.outer_size().ok()?.to_logical::<f64>(scale).width)
+}
+
 /// Resize keeping the top edge anchored (the panel grows downward as results appear).
-pub fn resize(app: &AppHandle, height: f64) -> CmdResult<()> {
+/// `width` is for a tenant wider than the prompt; the panel widens and narrows about its
+/// centre. `pinned` is that tenant asking to stay through a click elsewhere (`PINNED`).
+pub fn resize(app: &AppHandle, height: f64, width: Option<f64>, pinned: bool) -> CmdResult<()> {
     let window = app
         .get_webview_window("main")
         .ok_or_else(|| CmdError::Internal("main window missing".into()))?;
-    let top_left = window.outer_position()?;
-    window.set_size(tauri::LogicalSize::new(PANEL_WIDTH, height))?;
+    PINNED.store(pinned, Ordering::Relaxed);
+    let width = width
+        .unwrap_or(PANEL_WIDTH)
+        .clamp(PANEL_WIDTH, PANEL_WIDTH_MAX);
+    let scale = window.scale_factor()?;
+    let mut top_left = window.outer_position()?.to_logical::<f64>(scale);
+    let current = window.outer_size()?.to_logical::<f64>(scale).width;
+    top_left.x += (current - width) / 2.0;
+    window.set_size(tauri::LogicalSize::new(width, height))?;
     window.set_position(top_left)?;
     Ok(())
 }

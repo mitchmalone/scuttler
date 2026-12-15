@@ -201,7 +201,7 @@ fn each_capability_grants_its_own_window_its_own_permission() {
 fn every_registered_command_is_granted_somewhere_and_nothing_else_is() {
     let granted: BTreeSet<String> = granted().into_values().flatten().collect();
     let mut expected = registered();
-    assert_eq!(expected.len(), 85, "the count DECISIONS records");
+    assert_eq!(expected.len(), 89, "the count DECISIONS records");
     for name in UNGRANTED {
         assert!(expected.remove(name), "{name} is no longer registered");
     }

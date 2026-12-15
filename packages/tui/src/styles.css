@@ -851,6 +851,42 @@
   white-space: pre-wrap;
 }
 
+/* Task items and quotes (the scratchpad's preview). The box is square like the
+ * rest of the kit; a ticked one fills with the accent and its text dims. */
+.md-task {
+  display: flex;
+  align-items: baseline;
+  gap: 10px;
+}
+
+.tui .md-box,
+.md-box {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+  padding: 0;
+  border: 1px solid var(--_dim, var(--dim));
+  background: none;
+  transform: translateY(1px);
+}
+
+.md-task-done .md-box {
+  background: var(--_accent, var(--accent));
+  border-color: var(--_accent, var(--accent));
+}
+
+.md-task-done .md-task-text {
+  color: var(--_dim, var(--dim));
+  text-decoration: line-through;
+}
+
+.md-quote {
+  min-height: 1.4em;
+  padding: 2px 12px;
+  background: var(--_surface, var(--surface));
+  white-space: pre-wrap;
+}
+
 .md-code {
   margin: 6px 0;
   padding: 8px 10px;
