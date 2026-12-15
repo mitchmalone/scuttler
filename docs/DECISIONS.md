@@ -30,6 +30,13 @@
   order file exists; rename is its own command because write-then-delete would move the
   tab. Nothing is read until the panel opens, nothing is watched, and opening it writes
   nothing: a new pad becomes a file with its first character.
+- **Decision (names follow the first heading).** A pad whose name the user has not typed
+  is renamed for its first heading when it is saved (`# Services` is `Services.md`). No
+  flag is stored beside the file: a name is still scuttler's while it is a default
+  (`untitled 2`) or exactly what the heading gives, and a typed name is neither. Within a
+  sitting a manual rename is remembered outright. The one case this cannot tell apart is a
+  name typed to match the heading, which follows the heading again after a reopen; a
+  sidecar file to close that was not worth a second owner in the folder.
 - **Decision (the hotkey).** `scratchpad.hotkey`, optional, no default, recorded in
   Settings → Launcher. Until one is recorded nothing is registered. One equal to the
   summon hotkey is ignored.

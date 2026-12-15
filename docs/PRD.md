@@ -163,7 +163,8 @@ A launch-mode query that parses as arithmetic (`2*(14.5+3)`, `+ - * / % ^`, pare
 ### 5.8 Scratchpad (0.9.1)
 
 `scratchpad ⏎` opens numbered markdown pads in a wider panel (860 x 600): one pane,
-`⌘P` switches text and preview. Pads are files in `~/.config/scuttler/scratchpad/`. It
+`⌘P` switches text and preview. Pads are files in `~/.config/scuttler/scratchpad/`. A pad takes its
+first heading as its name (`# Services` is `Services.md`) until the user renames it. It
 stays open when focus leaves and hides on Esc. An optional global hotkey, none by
 default (DECISIONS 2026-12-15).
 

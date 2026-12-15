@@ -59,6 +59,58 @@ export function nextPadName(existing: readonly string[]): string {
   return uniquePadName('untitled', existing)
 }
 
+/**
+ * The pad name its first heading gives: `# Services` is `Services`. Empty when
+ * there is no heading with text. A `#` inside a code fence is not a heading.
+ */
+export function headingName(content: string): string {
+  let inFence = false
+  for (const line of content.split('\n')) {
+    if (/^```/.test(line)) {
+      inFence = !inFence
+      continue
+    }
+    if (inFence) continue
+    const heading = /^#{1,4}\s+(.*)$/.exec(line)
+    if (!heading) continue
+    const name = cleanPadName(
+      (heading[1] ?? '').replace(/\s+#+\s*$/, '').replace(/[*_`]/g, ''),
+    )
+    if (name !== '') return name
+  }
+  return ''
+}
+
+/**
+ * Whether a pad's name is still scuttler's to change: a default (`untitled 2`)
+ * or exactly what its heading gives. A name the user typed is neither, so no
+ * state is kept beside the file to say so. `others` are the other pads' names.
+ */
+export function followsHeading(
+  name: string,
+  content: string,
+  others: readonly string[],
+): boolean {
+  if (/^untitled( \d+)?$/i.test(name)) return true
+  const heading = headingName(content)
+  return heading !== '' && uniquePadName(heading, others) === name
+}
+
+/**
+ * The name a pad that follows its heading should take, or null to keep the one
+ * it has: no heading, or already named for it.
+ */
+export function headingPadName(
+  name: string,
+  content: string,
+  others: readonly string[],
+): string | null {
+  const heading = headingName(content)
+  if (heading === '') return null
+  const wanted = uniquePadName(heading, others)
+  return wanted === name ? null : wanted
+}
+
 /** Flip the task box on 0-based `line`; anything else comes back unchanged. */
 export function toggleTask(content: string, line: number): string {
   const lines = content.split('\n')

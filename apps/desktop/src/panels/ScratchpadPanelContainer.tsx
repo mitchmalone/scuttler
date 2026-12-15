@@ -1,6 +1,8 @@
 import {
   type Pad,
   cleanPadName,
+  followsHeading,
+  headingPadName,
   nextPadName,
   uniquePadName,
 } from '@scuttler/core/scratchpad'
@@ -22,6 +24,9 @@ function blank(name: string): Pad {
  * beat after typing stops, and again when the panel goes away. A new pad is a
  * file only once it has text, so opening the scratchpad writes nothing.
  * File calls run one at a time, in order: a rename never races a write.
+ *
+ * A pad is named for its first heading (`# Services` is `Services.md`) until
+ * the user names it themselves; from then on the name is theirs.
  */
 export function ScratchpadPanelContainer() {
   const [pads, setPads] = useState<Pad[] | null>(null)
@@ -30,6 +35,12 @@ export function ScratchpadPanelContainer() {
   const pending = useRef(new Map<string, string>())
   /** Names that exist as files. */
   const onDisk = useRef(new Set<string>())
+  /** Names that still follow their pad's heading: never one the user typed. */
+  const auto = useRef(new Set<string>())
+  /** The pads as last rendered, for the save timer. */
+  const padsRef = useRef<Pad[] | null>(null)
+  /** Old name → new, for a keystroke sent before a heading rename rendered. */
+  const moved = useRef(new Map<string, string>())
   const queue = useRef<Promise<unknown>>(Promise.resolve())
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
@@ -49,20 +60,63 @@ export function ScratchpadPanelContainer() {
   const flush = useCallback(() => {
     if (timer.current) clearTimeout(timer.current)
     timer.current = null
+    const names = padsRef.current?.map((p) => p.name) ?? []
     for (const [name, content] of pending.current) {
       run(() => invoke('scratchpad_write', { name, content }))
       onDisk.current.add(name)
+      if (!auto.current.has(name)) continue
+      const to = headingPadName(
+        name,
+        content,
+        names.filter((n) => n !== name),
+      )
+      if (to === null) continue
+      run(() => invoke('scratchpad_rename', { from: name, to }))
+      onDisk.current.delete(name)
+      onDisk.current.add(to)
+      auto.current.delete(name)
+      auto.current.add(to)
+      names[names.indexOf(name)] = to
+      moved.current.set(name, to)
     }
     pending.current.clear()
+    if (moved.current.size === 0) return
+    const moves = new Map(moved.current)
+    setPads(
+      (prev) =>
+        prev?.map((p) => {
+          const to = moves.get(p.name)
+          return to === undefined ? p : { ...p, name: to }
+        }) ?? prev,
+    )
   }, [run])
+
+  useEffect(() => {
+    padsRef.current = pads
+    // The panel now holds the new names: nothing can send an old one.
+    moved.current.clear()
+  }, [pads])
 
   useEffect(() => {
     invoke<Pad[]>('scratchpad_list')
       .then((list) => {
         onDisk.current = new Set(list.map((p) => p.name))
+        auto.current = new Set(
+          list
+            .filter((p) =>
+              followsHeading(
+                p.name,
+                p.content,
+                list.filter((o) => o !== p).map((o) => o.name),
+              ),
+            )
+            .map((p) => p.name),
+        )
+        auto.current.add('untitled')
         setPads(list.length > 0 ? list : [blank('untitled')])
       })
       .catch((e: unknown) => {
+        auto.current.add('untitled')
         setError(String(e))
         setPads([blank('untitled')])
       })
@@ -71,7 +125,8 @@ export function ScratchpadPanelContainer() {
   }, [flush])
 
   const onChange = useCallback(
-    (name: string, content: string) => {
+    (sent: string, content: string) => {
+      const name = moved.current.get(sent) ?? sent
       setPads(
         (prev) =>
           prev?.map((p) => (p.name === name ? { ...p, content } : p)) ?? prev,
@@ -84,25 +139,34 @@ export function ScratchpadPanelContainer() {
   )
 
   const onCreate = useCallback(() => {
-    setPads((prev) =>
-      prev ? [...prev, blank(nextPadName(prev.map((p) => p.name)))] : prev,
-    )
-  }, [])
+    if (!pads) return
+    const name = nextPadName(pads.map((p) => p.name))
+    auto.current.add(name)
+    setPads([...pads, blank(name)])
+  }, [pads])
 
   const onRename = useCallback(
-    (from: string, typed: string) => {
-      if (!pads || cleanPadName(typed) === '' || cleanPadName(typed) === from)
+    (sent: string, typed: string) => {
+      if (!pads || cleanPadName(typed) === '' || cleanPadName(typed) === sent)
         return
+      flush()
+      // The flush may have just renamed this pad for its heading.
+      const from = moved.current.get(sent) ?? sent
       const to = uniquePadName(
         typed,
-        pads.filter((p) => p.name !== from).map((p) => p.name),
+        pads.filter((p) => p.name !== sent).map((p) => p.name),
       )
-      flush()
+      // Theirs from here on: the heading no longer renames it.
+      auto.current.delete(from)
+      if (from === to) return
       if (onDisk.current.delete(from)) {
         run(() => invoke('scratchpad_rename', { from, to }))
         onDisk.current.add(to)
       }
-      setPads(pads.map((p) => (p.name === from ? { ...p, name: to } : p)))
+      setPads(
+        (prev) =>
+          prev?.map((p) => (p.name === from ? { ...p, name: to } : p)) ?? prev,
+      )
     },
     [pads, flush, run],
   )
@@ -111,9 +175,11 @@ export function ScratchpadPanelContainer() {
     (name: string) => {
       if (!pads) return
       pending.current.delete(name)
+      auto.current.delete(name)
       if (onDisk.current.delete(name))
         run(() => invoke('scratchpad_delete', { name }))
       const rest = pads.filter((p) => p.name !== name)
+      if (rest.length === 0) auto.current.add('untitled')
       setPads(rest.length > 0 ? rest : [blank('untitled')])
     },
     [pads, run],

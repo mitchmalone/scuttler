@@ -3,6 +3,9 @@ import { describe, expect, it } from 'vitest'
 import {
   PAD_NAME_MAX,
   cleanPadName,
+  followsHeading,
+  headingName,
+  headingPadName,
   latestPad,
   lineKinds,
   nextPadName,
@@ -96,5 +99,65 @@ describe('lineKinds', () => {
 
   it('keeps an unclosed fence as code to the end', () => {
     expect(lineKinds('```\n> x')).toEqual(['fence', 'code'])
+  })
+})
+
+describe('headingName', () => {
+  it('is the first heading, whatever its level', () => {
+    expect(headingName('# Services')).toBe('Services')
+    expect(headingName('intro\n\n## Release 0.9.1\n# Later')).toBe(
+      'Release 0.9.1',
+    )
+  })
+
+  it('is empty when there is no heading with text', () => {
+    expect(headingName('just text')).toBe('')
+    expect(headingName('#nospace')).toBe('')
+    expect(headingName('# ')).toBe('')
+  })
+
+  it('skips a # inside a code fence', () => {
+    expect(headingName('```\n# a comment\n```\n# Real')).toBe('Real')
+  })
+
+  it('drops closing hashes and inline marks, and is a usable pad name', () => {
+    expect(headingName('# **Bold** `code` ##')).toBe('Bold code')
+    expect(headingName('# api/v2: notes')).toBe('api-v2- notes')
+    expect(headingName(`# ${'x'.repeat(80)}`)).toHaveLength(PAD_NAME_MAX)
+  })
+})
+
+describe('followsHeading', () => {
+  it('holds for a default name', () => {
+    expect(followsHeading('untitled', '', [])).toBe(true)
+    expect(followsHeading('untitled 3', '# Services', [])).toBe(true)
+  })
+
+  it('holds while the name is still what the heading gives', () => {
+    expect(followsHeading('Services', '# Services', [])).toBe(true)
+    expect(followsHeading('Services 2', '# Services', ['services'])).toBe(true)
+  })
+
+  it('does not hold for a name the user chose', () => {
+    expect(followsHeading('scratch', '# Services', [])).toBe(false)
+    expect(followsHeading('scratch', 'no heading', [])).toBe(false)
+  })
+})
+
+describe('headingPadName', () => {
+  it('names the pad after its heading', () => {
+    expect(headingPadName('untitled', '# Services', [])).toBe('Services')
+  })
+
+  it('steps around a name another pad holds', () => {
+    expect(headingPadName('untitled', '# Services', ['Services'])).toBe(
+      'Services 2',
+    )
+  })
+
+  it('is null when there is nothing to change', () => {
+    expect(headingPadName('Services', '# Services', [])).toBeNull()
+    expect(headingPadName('Services', 'heading gone', [])).toBeNull()
+    expect(headingPadName('Services 2', '# Services', ['Services'])).toBeNull()
   })
 })
