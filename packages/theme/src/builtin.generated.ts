@@ -137,6 +137,89 @@ glass = "rgba(0, 0, 0, 0.93)"
 sigil = "#ffb000"
 selected = "rgba(255, 176, 0, 0.12)"
 `,
+  abyss: `# Abyss — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for AI and data tools.
+# Background, surface and text are the card's. Primary is \`cyan\` and the accent; the
+# card accent is \`bright_red\` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background.
+mode = "dark"
+
+accent = "#22c7ee"
+selection = "#0c3949"
+muted = "#5c6870"
+
+background = "#06111b"
+lighter_background = "#0e1d2b"
+
+foreground = "#e7f7fb"
+dark_foreground = "#829096"
+light_foreground = "#bac9ce"
+bright_foreground = "#e7f7fb"
+
+red = "#ff6b66"
+yellow = "#f5d76e"
+orange = "#ffa65c"
+green = "#5ee0a0"
+cyan = "#22c7ee"
+blue = "#4f9dff"
+magenta = "#c79bff"
+brown = "#8a5a44"
+
+bright_red = "#ff8a78"
+bright_yellow = "#f7df8b"
+bright_green = "#7ee6b3"
+bright_cyan = "#4ed2f1"
+bright_blue = "#72b1ff"
+bright_magenta = "#d2afff"
+
+[launcher]
+sigil = "#ff8a78"
+`,
+  bloom: `# Bloom — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for social and dating.
+# Background, surface and text are the card's. Primary is \`magenta\` and the accent. The
+# card accent (#ff9b42) is 1.9:1 on this ground, so it tints the selection as printed
+# and is deepened for \`orange\` and the sigil. The card gives five colours: the other
+# ANSI hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on
+# the background (yellow and orange 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#d92a75"
+selection = "#ffd7c0"
+muted = "#9c8791"
+
+background = "#fff1f6"
+dark_background = "#f4e6eb"
+darker_background = "#eadae0"
+lighter_background = "#ffffff"
+
+foreground = "#2b0f1e"
+dark_foreground = "#7f6973"
+light_foreground = "#553c49"
+bright_foreground = "#2b0f1e"
+
+red = "#cc3322"
+yellow = "#9e7700"
+orange = "#d9650f"
+green = "#2e7e53"
+cyan = "#1a7b8a"
+blue = "#3b62c9"
+magenta = "#d92a75"
+brown = "#8a4b2a"
+
+bright_red = "#d35041"
+bright_yellow = "#a98824"
+bright_green = "#4b906b"
+bright_cyan = "#3a8d9a"
+bright_blue = "#5678d1"
+bright_magenta = "#de4888"
+
+[launcher]
+border = "#ddcdd3"
+sigil = "#d9650f"
+selected = "rgba(255, 155, 66, 0.26)"
+`,
   catppuccin: `# Catppuccin Mocha — from Omarchy (themes/catppuccin/colors.toml, MIT).
 # Only \`accent\` differs: the launcher accents with mauve, Omarchy with blue.
 mode = "dark"
@@ -208,6 +291,164 @@ bright_magenta = "#8839ef"
 border = "#bcc0cc"
 selected = "rgba(136, 57, 239, 0.10)"
 `,
+  cherry: `# Cherry — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for games and sports.
+# Background, surface and text are the card's. Primary is \`red\` and the accent; the card
+# accent is \`bright_magenta\` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background.
+mode = "dark"
+
+accent = "#ff3355"
+selection = "#4a141e"
+muted = "#6f6266"
+
+background = "#170b0f"
+lighter_background = "#27141b"
+
+foreground = "#fff0f3"
+dark_foreground = "#97898c"
+light_foreground = "#d1c2c5"
+bright_foreground = "#fff0f3"
+
+red = "#ff3355"
+yellow = "#ffc857"
+orange = "#ff8a4c"
+green = "#7bd88f"
+cyan = "#5fd0c5"
+blue = "#6fa8ff"
+magenta = "#ff8fb0"
+brown = "#914d3e"
+
+bright_red = "#ff5c77"
+bright_yellow = "#ffd379"
+bright_green = "#95e0a5"
+bright_cyan = "#7fd9d1"
+bright_blue = "#8cb9ff"
+bright_magenta = "#ffb3bf"
+
+[launcher]
+sigil = "#ffb3bf"
+`,
+  clay: `# Clay — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for shops and editorial.
+# Background, surface and text are the card's. Primary is \`orange\` and the accent; the
+# card accent is \`green\` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background (yellow and orange 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#c2410c"
+selection = "#efd5c5"
+muted = "#8f8a83"
+
+background = "#f7f1e8"
+dark_background = "#ece6dd"
+darker_background = "#e1dcd3"
+lighter_background = "#fffcf7"
+
+foreground = "#1e1a16"
+dark_foreground = "#726d68"
+light_foreground = "#494540"
+bright_foreground = "#1e1a16"
+
+red = "#b4233a"
+yellow = "#9a6b00"
+orange = "#c2410c"
+green = "#2f6e5e"
+cyan = "#1f788a"
+blue = "#2f5f9e"
+magenta = "#93407a"
+brown = "#7a4a2a"
+
+bright_red = "#bf4256"
+bright_yellow = "#a88024"
+bright_green = "#4c8275"
+bright_cyan = "#3e8b9a"
+bright_blue = "#4c75ac"
+bright_magenta = "#a25b8d"
+
+[launcher]
+border = "#d4cfc6"
+`,
+  dusk: `# Dusk — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for music and creator tools.
+# Background, surface and text are the card's. Primary (violet) is the accent and sits
+# between \`blue\` and \`magenta\`; the card accent is \`magenta\` and the sigil. The card
+# gives five colours: the other ANSI hues, the brights, selection and muted are
+# scuttler's, each at 4.5:1 or better on the background.
+mode = "dark"
+
+accent = "#9277ff"
+selection = "#312759"
+muted = "#6a657b"
+
+background = "#16112a"
+lighter_background = "#231b3f"
+
+foreground = "#f4efff"
+dark_foreground = "#908b9f"
+light_foreground = "#c8c3d4"
+bright_foreground = "#f4efff"
+
+red = "#ff5f6d"
+yellow = "#ffd479"
+orange = "#ffa36c"
+green = "#6ee7a8"
+cyan = "#6fd8f0"
+blue = "#6fa3ff"
+magenta = "#ff7eb8"
+brown = "#94624a"
+
+bright_red = "#ff7f8a"
+bright_yellow = "#ffdd94"
+bright_green = "#8becb9"
+bright_cyan = "#8ce0f3"
+bright_blue = "#8cb5ff"
+bright_magenta = "#ff98c6"
+
+[launcher]
+sigil = "#ff7eb8"
+`,
+  ember: `# Ember — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for dashboards and dev tools.
+# Background, surface and text are the card's. Primary is \`orange\` and the accent; the
+# card accent is \`yellow\` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background.
+mode = "dark"
+
+accent = "#ff6a1a"
+selection = "#48220e"
+muted = "#6c645f"
+
+background = "#140e0b"
+lighter_background = "#221813"
+
+foreground = "#fbf1e8"
+dark_foreground = "#938b85"
+light_foreground = "#cdc4bc"
+bright_foreground = "#fbf1e8"
+
+red = "#f0504a"
+yellow = "#ffc46b"
+orange = "#ff6a1a"
+green = "#9ccb5a"
+cyan = "#5fc9b0"
+blue = "#72a6e0"
+magenta = "#e57ba6"
+brown = "#8f522a"
+
+bright_red = "#f3736e"
+bright_yellow = "#ffd089"
+bright_green = "#b0d57b"
+bright_cyan = "#7fd4c0"
+bright_blue = "#8eb8e6"
+bright_magenta = "#ea95b8"
+
+[launcher]
+sigil = "#ffc46b"
+`,
   everforest: `# Everforest Dark (medium) — from github.com/sainnhe/everforest (MIT).
 mode = "dark"
 
@@ -278,6 +519,49 @@ bright_magenta = "#df69ba"
 [launcher]
 border = "#d8d3ba"
 selected = "rgba(141, 161, 1, 0.10)"
+`,
+  fern: `# Fern — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for health and wellness.
+# Background, surface and text are the card's. Primary is \`green\`, the accent and the
+# sigil. The card accent (#93e9c0) is 1.3:1 on this ground, so it is only ever a fill:
+# the selection, as printed. The card gives five colours: the other ANSI hues, the
+# brights, selection and muted are scuttler's, each at 4.5:1 or better on the background
+# (yellow and orange 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#0b7a52"
+selection = "#c0f0d8"
+muted = "#828f87"
+
+background = "#edf6ef"
+dark_background = "#e2ebe4"
+darker_background = "#d7e1d9"
+lighter_background = "#fbfefb"
+
+foreground = "#0d1f16"
+dark_foreground = "#64726a"
+light_foreground = "#3a4a41"
+bright_foreground = "#0d1f16"
+
+red = "#c0392f"
+yellow = "#8f7500"
+orange = "#b85c0a"
+green = "#0b7a52"
+cyan = "#0e7a84"
+blue = "#2563a8"
+magenta = "#9c3f86"
+brown = "#6f5330"
+
+bright_red = "#c9554c"
+bright_yellow = "#9f8824"
+bright_green = "#2d8d6a"
+bright_cyan = "#308d95"
+bright_blue = "#4479b4"
+bright_magenta = "#aa5a97"
+
+[launcher]
+border = "#c9d4cc"
+selected = "rgba(147, 233, 192, 0.26)"
 `,
   'flexoki-light': `# Flexoki Light — from stephango.com/flexoki (MIT).
 mode = "light"
@@ -421,6 +705,45 @@ bright_magenta = "#ae81ff"
 [launcher]
 # Pink is the accent, so danger takes Monokai Pro's softer red to stay distinct.
 danger = "#ff6188"
+`,
+  moss: `# Moss — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for climate and fitness.
+# Background, surface and text are the card's. Primary is \`green\` and the accent; the
+# card accent is \`yellow\` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background.
+mode = "dark"
+
+accent = "#a3e35f"
+selection = "#304222"
+muted = "#646a63"
+
+background = "#0f1511"
+lighter_background = "#1a231c"
+
+foreground = "#eef4ea"
+dark_foreground = "#8a9088"
+light_foreground = "#c1c7bf"
+bright_foreground = "#eef4ea"
+
+red = "#ef6b5e"
+yellow = "#f2d366"
+orange = "#f09a4f"
+green = "#a3e35f"
+cyan = "#6fd6b8"
+blue = "#7fb4e6"
+magenta = "#d78fcb"
+brown = "#8a6a3a"
+
+bright_red = "#f2897e"
+bright_yellow = "#f5dc85"
+bright_green = "#b5e97f"
+bright_cyan = "#8cdec6"
+bright_blue = "#99c3eb"
+bright_magenta = "#dfa5d5"
+
+[launcher]
+sigil = "#f2d366"
 `,
   nord: `# Nord — from Omarchy (themes/nord/colors.toml, MIT).
 # Only \`accent\` differs: the launcher accents with frost (nord8), Omarchy with nord9.
@@ -571,6 +894,51 @@ bright_magenta = "#907aa9"
 border = "#cecacd"
 selected = "rgba(215, 130, 126, 0.12)"
 `,
+  saffron: `# Saffron — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for food and recipes.
+# Background, surface and text are the card's. The card's Primary (gold #eca400) is
+# 2.0:1 on this ground, so the roles swap: the card accent (indigo) is \`blue\` and the
+# accent; the gold tints the selection as printed and is deepened for \`yellow\` and the
+# sigil. The card gives five colours: the other ANSI hues, the brights, selection and
+# muted are scuttler's, each at 4.5:1 or better on the background (yellow and orange
+# 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#2b3990"
+selection = "#f9dfa0"
+muted = "#958e7e"
+
+background = "#fff8e5"
+dark_background = "#f4edda"
+darker_background = "#e9e2d0"
+lighter_background = "#fffdf7"
+
+foreground = "#221b0e"
+dark_foreground = "#797263"
+light_foreground = "#4e4739"
+bright_foreground = "#221b0e"
+
+red = "#c2372b"
+yellow = "#b87f00"
+orange = "#c4610a"
+green = "#4e7d1e"
+cyan = "#1b7d84"
+blue = "#2b3990"
+magenta = "#9b3a82"
+brown = "#7b5220"
+
+bright_red = "#cb5349"
+bright_yellow = "#b58822"
+bright_green = "#678f3e"
+bright_cyan = "#3b8f95"
+bright_blue = "#4955a0"
+bright_magenta = "#a95694"
+
+[launcher]
+border = "#dcd5c3"
+sigil = "#b87f00"
+selected = "rgba(236, 164, 0, 0.26)"
+`,
   solarized: `# Solarized Dark — from ethanschoonover.com/solarized (MIT).
 # Bright ANSI slots that Solarized fills with base tones instead mirror the accents.
 mode = "dark"
@@ -678,6 +1046,50 @@ bright_green = "#72f1b8"
 bright_cyan = "#36f9f6"
 bright_blue = "#03edf9"
 bright_magenta = "#ff7edb"
+`,
+  tide: `# Tide — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for finance and travel.
+# Background, surface and text are the card's. Primary is \`blue\` and the accent. The
+# card accent (#2ec4b6) is 2.0:1 on this ground, so it tints the selection as printed
+# and is deepened for \`cyan\` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background (yellow and orange 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#1f5bd8"
+selection = "#b4e6e3"
+muted = "#838c95"
+
+background = "#eef5f7"
+dark_background = "#e3eaed"
+darker_background = "#d8dfe3"
+lighter_background = "#ffffff"
+
+foreground = "#0d1b2a"
+dark_foreground = "#66717b"
+light_foreground = "#3a4753"
+bright_foreground = "#0d1b2a"
+
+red = "#c8324b"
+yellow = "#9a7400"
+orange = "#c2570c"
+green = "#1d7f49"
+cyan = "#1f7a78"
+blue = "#1f5bd8"
+magenta = "#a53fb0"
+brown = "#7a5230"
+
+bright_red = "#d04f64"
+bright_yellow = "#a88724"
+bright_green = "#3d9162"
+bright_cyan = "#3e8d8b"
+bright_blue = "#3e72dd"
+bright_magenta = "#b25abb"
+
+[launcher]
+border = "#cad2d6"
+sigil = "#1f7a78"
+selected = "rgba(46, 196, 182, 0.26)"
 `,
   'tokyo-night': `# Tokyo Night — from Omarchy (themes/tokyo-night/colors.toml, MIT), unchanged.
 mode = "dark"

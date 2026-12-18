@@ -1,0 +1,43 @@
+# Tide — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for finance and travel.
+# Background, surface and text are the card's. Primary is `blue` and the accent. The
+# card accent (#2ec4b6) is 2.0:1 on this ground, so it tints the selection as printed
+# and is deepened for `cyan` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background (yellow and orange 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#1f5bd8"
+selection = "#b4e6e3"
+muted = "#838c95"
+
+background = "#eef5f7"
+dark_background = "#e3eaed"
+darker_background = "#d8dfe3"
+lighter_background = "#ffffff"
+
+foreground = "#0d1b2a"
+dark_foreground = "#66717b"
+light_foreground = "#3a4753"
+bright_foreground = "#0d1b2a"
+
+red = "#c8324b"
+yellow = "#9a7400"
+orange = "#c2570c"
+green = "#1d7f49"
+cyan = "#1f7a78"
+blue = "#1f5bd8"
+magenta = "#a53fb0"
+brown = "#7a5230"
+
+bright_red = "#d04f64"
+bright_yellow = "#a88724"
+bright_green = "#3d9162"
+bright_cyan = "#3e8d8b"
+bright_blue = "#3e72dd"
+bright_magenta = "#b25abb"
+
+[launcher]
+border = "#cad2d6"
+sigil = "#1f7a78"
+selected = "rgba(46, 196, 182, 0.26)"

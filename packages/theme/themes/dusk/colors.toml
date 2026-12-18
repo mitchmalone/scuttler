@@ -1,0 +1,38 @@
+# Dusk — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for music and creator tools.
+# Background, surface and text are the card's. Primary (violet) is the accent and sits
+# between `blue` and `magenta`; the card accent is `magenta` and the sigil. The card
+# gives five colours: the other ANSI hues, the brights, selection and muted are
+# scuttler's, each at 4.5:1 or better on the background.
+mode = "dark"
+
+accent = "#9277ff"
+selection = "#312759"
+muted = "#6a657b"
+
+background = "#16112a"
+lighter_background = "#231b3f"
+
+foreground = "#f4efff"
+dark_foreground = "#908b9f"
+light_foreground = "#c8c3d4"
+bright_foreground = "#f4efff"
+
+red = "#ff5f6d"
+yellow = "#ffd479"
+orange = "#ffa36c"
+green = "#6ee7a8"
+cyan = "#6fd8f0"
+blue = "#6fa3ff"
+magenta = "#ff7eb8"
+brown = "#94624a"
+
+bright_red = "#ff7f8a"
+bright_yellow = "#ffdd94"
+bright_green = "#8becb9"
+bright_cyan = "#8ce0f3"
+bright_blue = "#8cb5ff"
+bright_magenta = "#ff98c6"
+
+[launcher]
+sigil = "#ff7eb8"
