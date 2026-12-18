@@ -1,0 +1,38 @@
+# Abyss — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for AI and data tools.
+# Background, surface and text are the card's. Primary is `cyan` and the accent; the
+# card accent is `bright_red` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background.
+mode = "dark"
+
+accent = "#22c7ee"
+selection = "#0c3949"
+muted = "#5c6870"
+
+background = "#06111b"
+lighter_background = "#0e1d2b"
+
+foreground = "#e7f7fb"
+dark_foreground = "#829096"
+light_foreground = "#bac9ce"
+bright_foreground = "#e7f7fb"
+
+red = "#ff6b66"
+yellow = "#f5d76e"
+orange = "#ffa65c"
+green = "#5ee0a0"
+cyan = "#22c7ee"
+blue = "#4f9dff"
+magenta = "#c79bff"
+brown = "#8a5a44"
+
+bright_red = "#ff8a78"
+bright_yellow = "#f7df8b"
+bright_green = "#7ee6b3"
+bright_cyan = "#4ed2f1"
+bright_blue = "#72b1ff"
+bright_magenta = "#d2afff"
+
+[launcher]
+sigil = "#ff8a78"

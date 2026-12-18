@@ -1,0 +1,43 @@
+# Bloom — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for social and dating.
+# Background, surface and text are the card's. Primary is `magenta` and the accent. The
+# card accent (#ff9b42) is 1.9:1 on this ground, so it tints the selection as printed
+# and is deepened for `orange` and the sigil. The card gives five colours: the other
+# ANSI hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on
+# the background (yellow and orange 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#d92a75"
+selection = "#ffd7c0"
+muted = "#9c8791"
+
+background = "#fff1f6"
+dark_background = "#f4e6eb"
+darker_background = "#eadae0"
+lighter_background = "#ffffff"
+
+foreground = "#2b0f1e"
+dark_foreground = "#7f6973"
+light_foreground = "#553c49"
+bright_foreground = "#2b0f1e"
+
+red = "#cc3322"
+yellow = "#9e7700"
+orange = "#d9650f"
+green = "#2e7e53"
+cyan = "#1a7b8a"
+blue = "#3b62c9"
+magenta = "#d92a75"
+brown = "#8a4b2a"
+
+bright_red = "#d35041"
+bright_yellow = "#a98824"
+bright_green = "#4b906b"
+bright_cyan = "#3a8d9a"
+bright_blue = "#5678d1"
+bright_magenta = "#de4888"
+
+[launcher]
+border = "#ddcdd3"
+sigil = "#d9650f"
+selected = "rgba(255, 155, 66, 0.26)"

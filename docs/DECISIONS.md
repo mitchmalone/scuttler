@@ -5,6 +5,38 @@
 
 ---
 
+### 2026-12-18 · Ten themes after Polymet's palette cards; the card's five colours are the brief, the rest is ours
+
+- **Context.** Polymet posted "10 palettes to theme your next app"
+  (x.com/polymetai/status/2133610446536011896): five dark (Ember, Moss, Dusk, Cherry,
+  Abyss) and five light (Tide, Clay, Fern, Saffron, Bloom), each a card of five roles:
+  Background, Surface, Primary, Accent, Text. Mitch wants them in 0.9.1. A scuttler theme
+  needs more than five colours: eight ANSI hues, six brights, selection, muted and the
+  foreground steps, because the same file renders the terminal, the prompt, delta and
+  the editors.
+- **Decision (what ships).** Ten built-ins, named as the cards are, lowercase. Ember
+  keeps its name beside `amber`: amber is a monochrome phosphor, Ember a full-colour
+  theme. No default changes; the release notes suggest the light/dark pairs.
+- **Decision (the mapping).** Background is `background`, Surface `lighter_background`,
+  Text `foreground`, Primary `accent` and the ANSI slot of its hue, the card's Accent
+  `[launcher] sigil` and the ANSI slot of its hue. Everything else is designed here to
+  sit in the card's temperature, and written out in the file, not left to derivation,
+  so it can be reviewed.
+- **Decision (legibility wins over the card).** Anything drawn as text or a glyph is at
+  least 3:1 on the theme's own background, and the ANSI hues 4.5:1 (yellow and orange
+  3.2:1 on the light grounds, where 4.5 turns them brown). `themes.test.ts` holds the
+  ten to that floor. Four card colours fail it and are used as fills only, as printed,
+  in the selection: Saffron's Primary (gold, 2.0:1), so its roles swap and the indigo is
+  the accent; and the Accents of Tide (2.0), Bloom (1.9) and Fern (1.3). Their sigils
+  are the same hue deepened (Tide, Bloom, Saffron) or the primary (Fern).
+- **Decision (the licence).** The post states none. A hex value is not a work, the names
+  are common words, the card images are not shipped, and most of each file is designed
+  here, so they ship as "after Polymet", credited in each file's header and in the
+  release notes. This is not a port of someone's theme files, which THEMES.md's "never
+  redistribute what we don't have the licence for" is about.
+- **Not done.** Neovim and Helix get their `default` scheme, as `amber` does:
+  `editors.ts` names upstream schemes and these have none.
+
 ### 2026-12-15 · Scratchpad: a wide, pinned tenant of the launcher window; pads are markdown files
 
 - **Context.** Short notes get written and pasted between apps all day; clipboard

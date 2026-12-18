@@ -1,0 +1,44 @@
+# Saffron — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for food and recipes.
+# Background, surface and text are the card's. The card's Primary (gold #eca400) is
+# 2.0:1 on this ground, so the roles swap: the card accent (indigo) is `blue` and the
+# accent; the gold tints the selection as printed and is deepened for `yellow` and the
+# sigil. The card gives five colours: the other ANSI hues, the brights, selection and
+# muted are scuttler's, each at 4.5:1 or better on the background (yellow and orange
+# 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#2b3990"
+selection = "#f9dfa0"
+muted = "#958e7e"
+
+background = "#fff8e5"
+dark_background = "#f4edda"
+darker_background = "#e9e2d0"
+lighter_background = "#fffdf7"
+
+foreground = "#221b0e"
+dark_foreground = "#797263"
+light_foreground = "#4e4739"
+bright_foreground = "#221b0e"
+
+red = "#c2372b"
+yellow = "#b87f00"
+orange = "#c4610a"
+green = "#4e7d1e"
+cyan = "#1b7d84"
+blue = "#2b3990"
+magenta = "#9b3a82"
+brown = "#7b5220"
+
+bright_red = "#cb5349"
+bright_yellow = "#b58822"
+bright_green = "#678f3e"
+bright_cyan = "#3b8f95"
+bright_blue = "#4955a0"
+bright_magenta = "#a95694"
+
+[launcher]
+border = "#dcd5c3"
+sigil = "#b87f00"
+selected = "rgba(236, 164, 0, 0.26)"
