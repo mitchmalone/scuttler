@@ -36,14 +36,16 @@ fi
 
 VERSION="${1:-}"
 [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "usage: release.sh X.Y.Z [--unsigned|--dry-run]"
-SIGNED=1; DRY=0
+SIGNED=1; DRY=0; BACKGROUND=0
 for arg in "${@:2}"; do
   case "$arg" in
+    --background) BACKGROUND=1 ;;
     --unsigned) SIGNED=0 ;;
     --dry-run)  DRY=1 ;;
     *) die "unknown flag: $arg" ;;
   esac
 done
+[[ "$BACKGROUND" == 0 || "$SIGNED" == 1 ]] || die "background releases require signing"
 TAG="v$VERSION"
 NOTES="$ROOT/docs/releases/$TAG.md"
 DIST="$ROOT/dist/$TAG"
@@ -93,8 +95,10 @@ fi
 # Automation grant macOS prompts once; unanswered, the AppleEvent times out after
 # 120 s and bundle_dmg.sh dies mid-build (JOURNAL 2026-10-20). Ask here, where a
 # human is watching: this passes, raises the prompt now, or names the fix.
-osascript -e 'tell application "Finder" to get name' >/dev/null 2>&1 \
+if [[ "$BACKGROUND" == 0 ]]; then
+  osascript -e 'tell application "Finder" to get name' >/dev/null 2>&1 \
   || die "this terminal may not control Finder, which the dmg layout needs: System Settings → Privacy & Security → Automation"
+fi
 
 step "2/8 gates"
 cd "$ROOT"
@@ -107,8 +111,7 @@ if [[ "$DRY" == 1 ]]; then
   4. pnpm --filter @scuttler/desktop tauri build  (signed: $SIGNED; targets: app + dmg)
   5. verify (spctl), package $ZIP + $DMG + SHA256SUMS into dist/$TAG/;
      write apps/www/src/lib/release.json (ships in the release commit)
-  6. smoke tests, scripted: fresh profile (cold start, hotkey, setup owed) and the
-     upgrade over the running version (user dirs untouched, frecency intact)
+  6. fresh profile and upgrade checks (hosted Mac if --background, local otherwise)
   7. commit bump + notes + release.json, push main (no local tag)
   8. gh release create $TAG with artifacts — the remote tag triggers the fan-out
      workflow (tap Cask bump, Notion version, mitchmalone.com deploy hook)
@@ -142,8 +145,21 @@ rm -f "$DESKTOP"/src-tauri/target/release/bundle/macos/rw.*.dmg
 # maybe another version; only this run's image may ship (JOURNAL 2026-11-16).
 DMG_DIR="$DESKTOP/src-tauri/target/release/bundle/dmg"
 [[ -d "$DMG_DIR" ]] && find "$DMG_DIR" -maxdepth 1 -name "*.dmg" -delete
-pnpm --filter @scuttler/desktop tauri build
 APP_BUNDLE="$DESKTOP/src-tauri/target/release/bundle/macos/scuttler.app"
+if [[ "$BACKGROUND" == 1 ]]; then
+  pnpm --filter @scuttler/desktop tauri build --bundles app
+  mkdir -p "$DMG_DIR"
+  image="$DMG_DIR/scuttler_${VERSION}_$(uname -m).dmg"
+  stage=$(mktemp -d)
+  ditto "$APP_BUNDLE" "$stage/scuttler.app"
+  ln -s /Applications "$stage/Applications"
+  hdiutil create -quiet -volname scuttler -srcfolder "$stage" -format UDZO "$image"
+  rm -rf "$stage"
+  codesign --sign "$IDENTITY" --timestamp "$image"
+  hdiutil verify "$image"
+else
+  pnpm --filter @scuttler/desktop tauri build
+fi
 DMG_SRC=$(find "$DMG_DIR" -maxdepth 1 -name "scuttler_${VERSION}_*.dmg" | head -1)
 [[ -n "$DMG_SRC" ]] || die "no scuttler_${VERSION} dmg in the bundle output"
 
@@ -192,6 +208,18 @@ jq -n --arg v "$VERSION" --arg d "$(date +%Y-%m-%d)" \
   > "$WWW/src/lib/release.json"
 pnpm prettier --write "$WWW/src/lib/release.json" >/dev/null
 
+if [[ "$BACKGROUND" == 1 ]]; then
+  step "6/8 smoke tests on a hosted Mac"
+  gh release create "$TAG" "$DIST/$ZIP" "$DIST/$DMG" "$DIST/SHA256SUMS" \
+    --draft --repo "$REPO" --title "scuttler $TAG" --notes-file "$NOTES" \
+    --target "$(git rev-parse HEAD)"
+  run=$(gh workflow run release-smoke.yml --repo "$REPO" --ref main \
+    -f version="$VERSION" -f sha256="$ZIP_SHA")
+  echo "$run"
+  run_id=${run##*/}
+  [[ "$run_id" =~ ^[0-9]+$ ]] || die "could not identify the smoke run"
+  gh run watch "$run_id" --repo "$REPO" --exit-status --interval 15
+else
 step "6/8 smoke tests: a fresh profile, then the upgrade over the running version"
 # Until 2026-11-01 these were two [y/N] prompts for a human to run by hand; both
 # are now checked by the script against what the app itself reports, so a
@@ -282,6 +310,8 @@ after_db=$(stat -f %z "$FRECENCY_DB" 2>/dev/null || echo 0)
 (( after_db >= before_db )) || die "upgrade path: the frecency db shrank ($before_db → $after_db bytes)"
 echo "  upgrade ok: $VERSION running, $USER_DIR untouched, frecency intact"
 
+fi
+
 step "7/8 commit + push (no local tag — gh release create mints it)"
 git add apps/desktop/package.json apps/desktop/src-tauri/tauri.conf.json \
         apps/desktop/src-tauri/Cargo.toml apps/desktop/src-tauri/Cargo.lock \
@@ -291,9 +321,13 @@ git diff --cached --quiet || git commit -m "chore: release $TAG"
 git push origin main
 
 step "8/8 GitHub release (creates the tag → triggers the fan-out workflow)"
+if [[ "$BACKGROUND" == 1 ]]; then
+  gh release edit "$TAG" --repo "$REPO" --target "$(git rev-parse HEAD)" --draft=false --latest
+else
 gh release create "$TAG" "$DIST/$ZIP" "$DIST/$DMG" "$DIST/SHA256SUMS" \
   --repo "$REPO" --title "scuttler $TAG" --notes-file "$NOTES" \
   --target "$(git rev-parse HEAD)"
+fi
 
 echo
 echo "✔ scuttler $TAG released. Fan-out (tap, Notion, deploy hook) is CI's job now:"

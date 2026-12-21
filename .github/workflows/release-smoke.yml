@@ -1,0 +1,42 @@
+name: Signed release smoke
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        required: true
+        type: string
+      sha256:
+        required: true
+        type: string
+
+# Only collaborators with push access can download draft release assets.
+permissions:
+  contents: write
+
+jobs:
+  smoke:
+    if: github.ref == 'refs/heads/main'
+    runs-on: macos-latest
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ inputs.version }}
+      EXPECTED: ${{ inputs.sha256 }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch the draft and the published predecessor
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$EXPECTED" =~ ^[a-f0-9]{64}$ ]]
+          old=$(jq -r .version apps/www/src/lib/release.json)
+          test "$old" != "$VERSION"
+          test "$(gh release view "v$VERSION" --json isDraft --jq .isDraft)" = true
+          gh release download "v$VERSION" -p "scuttler-$VERSION.zip" -O candidate.zip
+          gh release download "v$old" -p "scuttler-$old.zip" -O previous.zip
+          echo "$EXPECTED  candidate.zip" | shasum -a 256 -c -
+          echo "$(jq -r .artifacts.zip.sha256 apps/www/src/lib/release.json)  previous.zip" | shasum -a 256 -c -
+      - name: Test a clean launch and an upgrade in disposable profiles
+        run: scripts/release-smoke.sh

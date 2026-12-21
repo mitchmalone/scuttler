@@ -5,6 +5,15 @@
 
 ---
 
+### 2026-12-21 · Background releases
+
+The local rehearsal takes over the launcher and opens Finder. For a working
+Mac, `scripts/release.sh --background` builds a plain signed disk image with
+hdiutil and tests the draft zip on a disposable GitHub Mac. The expected
+digest comes from the local signing machine. The previous zip is pinned by
+the published release facts. No signing credentials or user data leave the
+Mac. The default local path remains available for testing a real profile.
+
 ### 2026-12-21 · 0.9.1 release hardening
 
 - **Scratchpad.** An oversized untitled.md disappeared from the list and the next

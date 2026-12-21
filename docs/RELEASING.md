@@ -21,6 +21,14 @@ scripts/release.sh 0.4.0 --dry-run
 scripts/release.sh 0.4.0          # or --unsigned while the cert is pending
 ```
 
+Use `--background` on both commands to leave the working Mac alone. This
+requires signing and a published predecessor. The disk image uses a plain
+Applications link without a Finder layout. The script uploads a draft and
+dispatches `release-smoke.yml` on main. A hosted Mac tests the signed archive
+and an upgrade over the last published zip using disposable profiles. After
+the checks pass the script pushes the version commit and publishes the draft
+at that commit. A failed test leaves the draft unpublished for inspection.
+
 Before step 3, read the latest `audit` job in `verify.yml` on `main`. Advisories there are
 warning annotations on a green run, never a failure (DECISIONS 2026-11-30), so a release
 is the point where each one is fixed, or knowingly shipped with a line in the notes.
