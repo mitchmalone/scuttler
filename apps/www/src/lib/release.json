@@ -1,15 +1,15 @@
 {
-  "version": "0.9.0",
-  "date": "2026-11-28",
+  "version": "0.9.1",
+  "date": "2026-12-21",
   "signed": true,
   "artifacts": {
     "zip": {
-      "url": "https://github.com/mitchmalone/scuttler/releases/download/v0.9.0/scuttler-0.9.0.zip",
-      "sha256": "687cfb6dfe49572d921a69d97389f25a849d1ccaadc1f51298431e73716851dc"
+      "url": "https://github.com/mitchmalone/scuttler/releases/download/v0.9.1/scuttler-0.9.1.zip",
+      "sha256": "fb59d987698c92829008497c4760ac499ffe8362eb9c095abebf8aa7da3b5b4a"
     },
     "dmg": {
-      "url": "https://github.com/mitchmalone/scuttler/releases/download/v0.9.0/scuttler-0.9.0.dmg",
-      "sha256": "38b5c47dc23c732b7ddd49ea431881fcca295a237d6c0beaf7aa34b7a4d3e597"
+      "url": "https://github.com/mitchmalone/scuttler/releases/download/v0.9.1/scuttler-0.9.1.dmg",
+      "sha256": "25d22fc5b4c3e91b25d4ecd1447a7fff2d14dc5969112975efbf8e7756a2f2e5"
     }
   }
 }
