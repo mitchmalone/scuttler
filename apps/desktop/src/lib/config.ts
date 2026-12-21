@@ -29,6 +29,7 @@ export type Config = {
   /** Alfred-style dead-end fallback, {query} placeholder. */
   searchFallback: string
   indexBookmarks: boolean
+  clipboardHistory: boolean
   /** Active theme name: built-in (scuttler, dracula, terminal) or a `themes` key. */
   theme: string
   /** User-defined themes: name → partial token overrides (see lib/themes.ts). */
@@ -62,6 +63,8 @@ export type Config = {
   widgetServices?: Record<string, WidgetService[]>
   /** Plugins (docs/PLUGINS.md): which are switched off. */
   plugins: { disabled: string[] }
+  /** The scratchpad: an optional global hotkey, none until one is recorded. */
+  scratchpad: { hotkey?: string | null } | undefined
   /** scuttler's own updates: check GitHub Releases and offer the newest in `updates ⏎`. */
   updates: UpdatesConfig | undefined
   /** The desktop picture (Settings → Wallpaper); mirrors `WallpaperConfig` in config.rs. */

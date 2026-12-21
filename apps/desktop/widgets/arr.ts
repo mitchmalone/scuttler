@@ -1012,20 +1012,12 @@ export function toView(snaps: AppSnapshot[], now: number): WidgetView {
   ].filter(Boolean)
   return {
     icon: anyError ? 'triangle-alert' : 'clapperboard',
-    label: problems
-      ? String(problems)
-      : active
-        ? String(active)
-        : fresh
-          ? String(fresh)
-          : null,
-    tone: anyError
-      ? 'error'
-      : problems
-        ? 'warn'
-        : downloads.length || fresh
-          ? 'accent'
-          : 'ok',
+    // A quiet cell (Mitch, 2026-11-28): no count. Colour for something
+    // wrong, else the accent while a download runs, when the clapper claps
+    // (2026-11-29). The numbers live in the card.
+    label: null,
+    tone: anyError ? 'error' : problems ? 'warn' : active ? 'accent' : 'ok',
+    busy: active > 0 && !anyError,
     click: open(target ? urls.get(target) : undefined),
     card: {
       title: 'Media stack',

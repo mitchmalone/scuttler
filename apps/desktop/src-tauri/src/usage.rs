@@ -1,8 +1,10 @@
-//! Token-usage monitor (plans/usage-panel.md): local-only aggregation of the
-//! journals the agent CLIs already write. CodexBar is the design reference but
-//! not the mechanics — no OAuth flow, no cookie reading. Token counts are local;
-//! account limits are one HTTPS request per provider, with the CLIs' own stored
-//! credentials and only when the user grants it (invariant 2).
+//! Token-usage monitor (plans/usage-panel.md): aggregates the journals the
+//! agent CLIs already write, and optionally fetches account limits. CodexBar is
+//! the design reference but not the mechanics — no OAuth flow, no cookie
+//! reading. Token counts are computed locally and never leave the Mac; account
+//! limits are one HTTPS request per provider to that provider's own API, with
+//! the CLIs' own stored credentials and only when the user grants it in
+//! Settings (invariant 2; the zero-network rule was retired 2026-09-04).
 //!
 //! Sources:
 //! - Claude Code: `<config dir>/projects/**/*.jsonl` — assistant messages
@@ -148,7 +150,7 @@ pub fn configure(cfg: &crate::config::AgentsConfig) {
     *ACCOUNT_OVERRIDES.lock().unwrap() = cfg.claude_accounts.clone();
     *REPORT.lock().unwrap() = None;
 }
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // path -> (size, mtime, scan): an alias would hide the key in one use
 static FILE_CACHE: Mutex<Option<HashMap<PathBuf, (u64, SystemTime, FileScan)>>> = Mutex::new(None);
 
 /// Cached report now; kick a background rescan when stale. Never blocks — the
@@ -635,7 +637,7 @@ const SETTINGS_HINT: &str = "account limits off — enable in Settings → Agent
 /// token, 500) degrade to these with an "as of" caveat instead of an empty
 /// section — the cheap reliability win that beats growing more auth paths
 /// (DECISIONS 2026-08-16, consent capabilities).
-#[allow(clippy::type_complexity)]
+#[allow(clippy::type_complexity)] // provider -> (fetched at, windows), the shape `resolve_limits` takes
 static LAST_GOOD: Mutex<Option<HashMap<String, (u64, Vec<LimitWindow>)>>> = Mutex::new(None);
 
 /// Fold a fetch outcome with the last-good cache: success refreshes it,

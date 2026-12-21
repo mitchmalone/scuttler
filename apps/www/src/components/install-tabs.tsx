@@ -55,6 +55,22 @@ export function InstallTabs() {
         ) : null}
       </div>
 
+      {RELEASE.artifacts && tab !== 'Source' ? (
+        <div className={FOOT}>
+          Upgrading from 0.7.0 through 0.9.0? Quit scuttler and update manually
+          once. For Homebrew, run{' '}
+          <code className={`${MONO_CODE} break-words`}>
+            brew upgrade --cask --greedy mitchmalone/tap/scuttler
+          </code>
+          . For a direct install, replace the app in Applications with the copy
+          from the{' '}
+          <a className="underline" href={RELEASE.artifacts.dmg.url}>
+            dmg
+          </a>
+          .
+        </div>
+      ) : null}
+
       {tab === 'Script' && RELEASE.artifacts ? (
         <>
           <pre className={PRE}>

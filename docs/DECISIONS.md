@@ -5,6 +5,656 @@
 
 ---
 
+### 2026-12-21 · Background releases
+
+The local rehearsal takes over the launcher and opens Finder. For a working
+Mac, `scripts/release.sh --background` builds a plain signed disk image with
+hdiutil and tests the draft zip on a disposable GitHub Mac. The expected
+digest comes from the local signing machine. The previous zip is pinned by
+the published release facts. No signing credentials or user data leave the
+Mac. The default local path remains available for testing a real profile.
+
+### 2026-12-21 · 0.9.1 release hardening
+
+- **Scratchpad.** An oversized untitled.md disappeared from the list and the next
+  blank pad could replace it. The existing list command returns reserved names
+  alongside readable pads. The existing write, delete and rename commands compare
+  the last read text before changing a file. New names use an exclusive rename,
+  edits use atomic replacement with the original creation time. A single writer
+  serializes changes across panel mounts and keeps failed edits available for
+  retry or Save As. External editors do not share this queue. Comparison and
+  replacement cannot make a cross-process transaction.
+- **App Store.** The 3 December display-name heuristic recommended removing one
+  of two unrelated apps in a fixture. Only the known Pages, Numbers and Keynote
+  ID pairs qualify. Ask Apple for missing successor IDs only. Verify both apps
+  again before removal and keep destructive commands out of the copy action.
+  Publish lookup results together with the scan that requested them. A child
+  inheriting output pipes must not hold the entire refresh open past its deadline.
+- **Off means off.** Start update checks only for an enabled updates plugin.
+  Invalidate results on disable. A disabled user plugin stays in the inventory
+  but gets no UI build. Disabling agent monitoring drops the listener, clears
+  live sessions and stops herdr reads. Enabling it loads saved sessions.
+- **Clipboard.** The previous summon fetched up to 200 copies of 100,000 bytes
+  each. Load history only when requested. The existing get_clips command accepts
+  currentOnly for explicit clipboard links, using the same concealed and transient
+  checks. An unavailable copy cancels the link. clipboardHistory defaults to true
+  for compatibility. Pausing stops the watcher and preserves existing history.
+- **Jobs.** A failed account could look healthy and two simultaneous accounts
+  overwrote each other's cache. Use one request limit across accounts, commit one
+  merged cache and distinguish stale or unavailable runs from successful ones.
+- **Installation.** A failed cask upgrade previously reported success when an
+  old bundle existed. Verify the installed version. Self-update keeps a recovery
+  copy until the intended path and version launch. If relaunch cannot be scheduled,
+  attempt restoration and report its outcome. Cross-volume installations require
+  manual upgrade to avoid a partial copy into a live application.
+
+---
+
+### 2026-12-18 · Ten themes after Polymet's palette cards; the card's five colours are the brief, the rest is ours
+
+- **Context.** Polymet posted "10 palettes to theme your next app"
+  (x.com/polymetai/status/2133610446536011896): five dark (Ember, Moss, Dusk, Cherry,
+  Abyss) and five light (Tide, Clay, Fern, Saffron, Bloom), each a card of five roles:
+  Background, Surface, Primary, Accent, Text. Mitch wants them in 0.9.1. A scuttler theme
+  needs more than five colours: eight ANSI hues, six brights, selection, muted and the
+  foreground steps, because the same file renders the terminal, the prompt, delta and
+  the editors.
+- **Decision (what ships).** Ten built-ins, named as the cards are, lowercase. Ember
+  keeps its name beside `amber`: amber is a monochrome phosphor, Ember a full-colour
+  theme. No default changes; the release notes suggest the light/dark pairs.
+- **Decision (the mapping).** Background is `background`, Surface `lighter_background`,
+  Text `foreground`, Primary `accent` and the ANSI slot of its hue, the card's Accent
+  `[launcher] sigil` and the ANSI slot of its hue. Everything else is designed here to
+  sit in the card's temperature, and written out in the file, not left to derivation,
+  so it can be reviewed.
+- **Decision (legibility wins over the card).** Anything drawn as text or a glyph is at
+  least 3:1 on the theme's own background, and the ANSI hues 4.5:1 (yellow and orange
+  3.2:1 on the light grounds, where 4.5 turns them brown). `themes.test.ts` holds the
+  ten to that floor. Four card colours fail it and are used as fills only, as printed,
+  in the selection: Saffron's Primary (gold, 2.0:1), so its roles swap and the indigo is
+  the accent; and the Accents of Tide (2.0), Bloom (1.9) and Fern (1.3). Their sigils
+  are the same hue deepened (Tide, Bloom, Saffron) or the primary (Fern).
+- **Decision (the licence).** The post states none. A hex value is not a work, the names
+  are common words, the card images are not shipped, and most of each file is designed
+  here, so they ship as "after Polymet", credited in each file's header and in the
+  release notes. This is not a port of someone's theme files, which THEMES.md's "never
+  redistribute what we don't have the licence for" is about.
+- **Not done.** Neovim and Helix get their `default` scheme, as `amber` does:
+  `editors.ts` names upstream schemes and these have none.
+
+### 2026-12-15 · Scratchpad: a wide, pinned tenant of the launcher window; pads are markdown files
+
+- **Context.** Short notes get written and pasted between apps all day; clipboard
+  history holds what was copied, not what is being drafted. Mitch chose the shape from
+  three mock-ups: one pane, numbered pad tabs, a switch between the markdown text and
+  its preview, 860 x 600.
+- **Decision (where it lives).** A tenant of the launcher window (`scratchpad ⏎`), not a
+  second window. A second webview would be resident for a feature most summons never
+  touch; the tenant costs nothing until it is opened (invariant 12, the weight budget).
+  The price: the launcher and the scratchpad are never on screen together. The summon
+  hotkey, pressed while the scratchpad shows, swaps it for a fresh prompt.
+- **Decision (wide and pinned, no new command for it).** `resize_panel` gains two
+  optional fields, `width` and `pinned` (invariant 3: a field, not a command). The panel
+  widens and narrows about its centre. `pinned` makes losing key status not hide the
+  panel, so it stays while text is pasted into another app; Esc, its own hotkey and the
+  summon hotkey still close it. Every hide and every later `resize_panel` clears it, so
+  it cannot outlast its tenant. Only the scratchpad asks for either.
+- **Decision (files, four commands, 89).** A pad is
+  `~/.config/scuttler/scratchpad/<name>.md`: plain files the user can grep, edit or sync.
+  `scratchpad_list`, `scratchpad_write`, `scratchpad_rename`, `scratchpad_delete`, granted
+  to the panel window only. Rust checks every name (one path component, no leading dot,
+  48 characters) and caps a pad at 1 MB. Tabs are ordered by file creation time, so no
+  order file exists; rename is its own command because write-then-delete would move the
+  tab. Nothing is read until the panel opens, nothing is watched, and opening it writes
+  nothing: a new pad becomes a file with its first character.
+- **Decision (names follow the first heading).** A pad whose name the user has not typed
+  is renamed for its first heading when it is saved (`# Services` is `Services.md`). No
+  flag is stored beside the file: a name is still scuttler's while it is a default
+  (`untitled 2`) or exactly what the heading gives, and a typed name is neither. Within a
+  sitting a manual rename is remembered outright. The one case this cannot tell apart is a
+  name typed to match the heading, which follows the heading again after a reopen; a
+  sidecar file to close that was not worth a second owner in the folder.
+- **Decision (the hotkey).** `scratchpad.hotkey`, optional, no default, recorded in
+  Settings → Launcher. Until one is recorded nothing is registered. One equal to the
+  summon hotkey is ignored.
+- **Decision (markdown).** `parseMarkdownLite` gains task items and quotes and
+  `AskMarkdown` renders them; a preview task box is a button that flips its source line
+  (`toggleTask`). The editor is a textarea over a line-tinted copy of the same text
+  (`lineKinds`): no editor dependency.
+- **Not chosen.** A split view (too wide, half redundant for short notes); a bar drawer
+  with in-place rendering (a real editor and a new window type); SQLite rows (locks the
+  notes in); moving a deleted pad to the Trash (delete asks for the key twice instead).
+- **Not yet verified.** Everything native: pinning, widening about the centre, the two
+  hotkeys' interplay, and copy and paste keys in the textarea. The live checklist is in
+  the backlog item.
+
+---
+
+### 2026-12-09 · Jobs: GitHub watches every repo with a workflow, asked by ETag; Hide replaces Pinned repos
+
+- **Context.** The GitHub service read the 10 most recently pushed repos plus a pinned
+  list. A scheduled run is not a push, so a cron job failing in a quiet repo was never
+  asked about unless the repo was pinned: the pin was a patch for how repos were found,
+  not something a user wants. There was also no way to leave a repo out (a recently
+  pushed one could not be removed), and every tick repeated both the repo list and each
+  repo's workflow list.
+- **Decision.** Two cadences, one cache file (`~/Library/Caches/scuttler/widgets/jobs.json`,
+  0600, per service id).
+  - _Discovery, every 15 minutes._ List every repo the credentials reach, drop archived
+    and hidden ones, and read each repo's workflow list. A repo with no workflow file can
+    only gain one by a push, so it is read again only when its last push moves; a repo
+    that has workflows is asked each time by ETag, since a workflow can be switched off
+    without a push. A failed discovery keeps the known repos and is retried next tick.
+  - _Polling, every tick (now 60 s, was 120)._ One runs request per repo with an active
+    workflow, sent with the ETag of its last answer. A 304 keeps the remembered runs and
+    does not count against the rate limit (checked 2026-12-09: a repeat request left
+    `x-ratelimit-used` where it was). On Mitch's account: 212 repos, 35 watched; the
+    first tick used 253 requests and took 15 s at 12 in flight (now 24), the next used
+    none and took 1.3 s.
+  - _Hide._ `GITHUB_HIDE` takes `repo`, `owner/repo` or `owner/*`, as Dagu's Hide does
+    for DAGs. `GITHUB_REPOS` is gone; a value left in the config is ignored, and the
+    0.9.0 migration that carries it is left as shipped.
+  - _Only a 401 is "sign in again"._ A 403 can be one repo (an organisation that has not
+    authorised the token), so it is that repo's grey row, not the service's error.
+- **Rejected.** Skipping a workflow until its next scheduled time: a request covers a
+  whole repo, not a workflow; a scheduled workflow can also be run by hand, re-run or
+  pushed; and it needs every workflow file fetched and its cron parsed. The ETag gives
+  the same saving and cannot skip a run that happened.
+- **Consequence.** The card shows more: every repo with a workflow, including old
+  failures in repos nobody has pushed to for months. Hide is the answer to those.
+
+### 2026-12-09 · Plugin runtime: the cached path is checked on every use, mise is a known home, and the shell is asked last
+
+- **Context.** On 2026-12-08 10:36 every `.ts` widget and plugin on Mitch's Mac began
+  failing with `spawn failed: No such file or directory (os error 2)` and kept failing
+  for a day. `runtime.rs` located Bun once per process (`OnceLock`) and the app, up
+  since 12-03, held `/opt/homebrew/bin/bun`; Homebrew's bun was then removed (bun had
+  moved to mise on 11-26). The app has launchd's bare PATH, and mise was not in the
+  list of homes, so the bun in daily use was one scuttler could not see.
+- **Decision.** Three changes in `runtime.rs`, one in the message.
+  - _Checked on use._ The cached runtime is returned only while its file is still
+    executable (one `stat` per spawn); otherwise it is looked for again. Finding nothing
+    is remembered for 60 seconds, so a Mac with no runtime does not search on every tick.
+  - _mise._ `~/.local/share/mise/installs/{bun,node}/<version>/bin`, newest first,
+    beside Volta, fnm and nvm.
+  - _The shell, last._ When no known home has it: `$SHELL -lic 'command -v bun'`
+    (`/bin/zsh` without `$SHELL`), five-second timeout, the last output line that is an
+    executable file. `-lic` because version managers are set up in rc files, the same
+    flags the terminal hand-off uses. Order stays Bun before Node: known homes for bun,
+    the shell for bun, then the same for node.
+  - _The message._ `spawn failed: <program>: <error>`, so a missing runtime reads as one.
+- **Why.** A list of version managers is always one behind; the user's shell is the
+  one place that already knows. It stays last because it costs ~200 ms and runs the
+  user's rc files; the known homes answer with a few `stat`s. Nothing new is resident:
+  no watcher, no timer, one child at most per lookup.
+- **Alternatives.** Re-resolve only after an ENOENT spawn (every caller would need the
+  retry, and the first tick still fails). Ask the shell first (slower on every cold
+  start, for the common case the list already covers). Use mise's shims (a shim adds
+  mise's own startup to every tick). Bundle Bun (weight, and the user's own is the point).
+  ||||||| e20d808
+
+### 2026-12-03 · Updates: a superseded App Store app gets a row of its own; the root rule widens to install, get and uninstall one id
+
+- **Context.** Apple replaced Pages, Numbers and Keynote 14.5 with new apps under new
+  App Store ids (16.0). `mas outdated` compares an id with itself, so the old apps never
+  show an update and sit there for good: on Mitch's Mac Pages 409201541 (14.5) beside
+  361309726 (16.0), the same for Numbers, Keynote 14.5 with no 16.0 installed, and
+  Xcode-beta 27.0 beside the App Store's Xcode 27.2. macOS says "can be deleted" and
+  leaves it there.
+- **Decision.** Update and "upgrade everything" do not change. A superseded app is a row
+  of its own after the App Store group ("Pages 16.0 replaces 14.5"), with one labelled
+  `↵`; it is not in `items`, the count, the bar cell or any upgrade (`superseded.rs`,
+  carried on the App Store row as `superseded`).
+  - _Found three ways._ Two installed ids with one name in `mas list --json`: the lower
+    version is superseded (`remove`). An installed app whose seller lists another Mac
+    app with the same name, or the same last bundle-id part, at a higher version
+    (`switch`): one App Store lookup (`itunes.apple.com/lookup`) for the installed ids,
+    then one per seller, a dozen sellers a pass, cached a day in the state dir, on its
+    own thread after the check, a failure shown as a line under the rows and retried
+    after thirty minutes. It sends App Store ids and nothing else: no name, no country,
+    no account. An `Xcode…beta….app` in /Applications with Xcode's bundle id and a
+    lower version than the App Store's Xcode (`trash`).
+  - _The switch._ One runner job, in this order and no other: `mas install <new>` (then
+    `mas get <new>` if that fails, for a free app never acquired; a paid one is never
+    got), then `mas list` is read until the new id is there (twelve looks, five seconds
+    apart, whatever the install's exit status said), and only then `mas uninstall
+<old>`. If the new id never appears the job exits 1 with "left in place" and the old
+    app is untouched. With the new app already installed the install step is skipped and
+    the rest is the same. Only numbers go into the command.
+  - _A running old app._ Looked up when the row is pressed, not as of the last check
+    (`app_bundles.rs`, `NSRunningApplication`). If it is running the row says "quit it,
+    then ↵ again" and nothing runs. scuttler never quits or kills it, and there is no
+    alert (invariant 13).
+  - _Root._ The same door as upgrades: the LocalAuthentication sheet, then `sudo -n` on
+    the root-owned mas copy. The sudoers rule gains a third alias, `SCUTTLER_REPLACE`:
+    `install`, `get` and `uninstall`, each with exactly one App Store id spelled as nine
+    or ten `[0-9]`. Invariant 1 says so. `sudoers.rs` and `sudoers.zsh` write the same
+    bytes (the existing test holds them equal).
+  - _Existing users._ A rule from before today still names `upgrade`, so App Store
+    updates run as they did. `replace_admin` on the row reads `needsRule`, the superseded
+    row's button reads "allow", and `↵` sends the existing `{"sudoers":"on"}` with
+    `"then":{"supersede":key}`: the same admin dialog, one password, then the switch.
+    `scuttler sudoers status` and Settings → Machine report the old rule as "differs"
+    and offer "allow admin" again.
+  - _Xcode-beta._ Nothing to install. `↵` reads the bundle again and moves it to the
+    Trash with `NSFileManager.trashItem`: no root, no sheet, and it can be put back.
+  - No Tauri command: `{"supersede":"<key>"}` on the updates plugin, and one more shape
+    of `then`.
+- **Why.** Mitch: tell the user and offer a one-click switch, without touching what
+  Update means. Removal is the risky half, so the new app must be seen installed before
+  the old one goes, and a failed or cancelled install leaves the Mac as it was. The row
+  says that preferences may not carry over (the bundle ids differ, `com.apple.iWork.Pages`
+  and `com.apple.Pages`) and that documents are unaffected.
+- **Not chosen.** `uninstall *` in the rule: sudo's `*` runs across arguments, so it
+  would grant `uninstall --all` and `install --force` to anything running as the user.
+  A regular expression for the id (`^[0-9]+$`): sudo 1.9.10 and later only, and an older
+  sudo reads it as a glob that never matches. Finding replacements by name search:
+  another seller's app with the same name would be offered for install, and it is one
+  request per installed app. Sending the storefront country: it says where the user is.
+  Uninstalling first, or in parallel. Quitting the old app for the user. Folding the
+  switch into "upgrade everything", or counting it in the bar. `rm -rf` on a bundle.
+- **Residual.** As with upgrades, the sheet is a UX gate, not a boundary: with the rule
+  in place anything running as the user can install or get any App Store app by id, or
+  uninstall one by id, as root with no sheet. It cannot pass an option or a second id.
+  The lookup reads the US storefront (no country is sent); an old app Apple has delisted
+  has no record and so no replacement is found for it. The two lookup fixtures the
+  parser is tested against are written by hand in the API's shape, not captured: no
+  request was made during development, so the first live check is the first real
+  answer. Moving another developer's app to the Trash may meet macOS's App Management
+  protection on some systems; if it refuses, the row carries the system's words and `c`
+  copies `open -R <path>` to do it in Finder.
+- **Deferred.** Dismissing a superseded row (keep both on purpose): add it when someone
+  wants the old app kept. A row for a replacement the Mac's macOS is too old to run:
+  the install fails and says so; filter on `minimumOsVersion` if it turns up.
+
+### 2026-11-30 · tauri-nspanel is pinned by rev, and a refused style mask is logged, not fatal
+
+- **Context.** `tauri-nspanel` was a git dependency on the `v2.1` branch with only the
+  lockfile holding it still (readiness review 2026-11-08). The bump to `3ffa93e` (2.1.1)
+  makes `set_style_mask` return a `Result`: an AppKit exception is caught instead of
+  aborting. The same call now also sets the WindowServer activation-prevention tag
+  through the private `_setPreventsActivation:` when the window responds to it, and
+  panel conversion adds a `windowLevel` method to the webview's class for input-method
+  windows. Both touch the focus path (invariant 6) and neither can be tested in-process.
+- **Decision.** `Cargo.toml` names the full `rev`; moving it is a deliberate change with
+  the upstream diff read and the focus checklist run. One helper,
+  `panel::set_nonactivating`, serves the launcher, the bars and the loupe: replace the
+  mask as before; if AppKit refuses, add the flag to the existing mask; if that fails
+  too, log `[scuttler <who>] ...` and carry on with the window as Tauri built it.
+- **Rejected.** Failing `init` on the error: a launcher that activates on click is a
+  regression the log names, no launcher is no app. Switching to upstream's preferred
+  `add_style_mask` outright: it keeps Tauri's structural flags, a different window than
+  the one the focus discipline was proven on. Ignoring the `Result`: the one failure
+  that breaks invariant 6 would be silent.
+
+### 2026-11-30 · Self-update: GitHub hosts only, the zip is judged before it is expanded, Developer ID is required
+
+- **Context.** The open-source readiness review (2026-11-08, section 4) found the
+  updater sound at its end and loose before it: asset URLs were requested verbatim,
+  redirects followed to any host, `ditto` expanded an unjudged zip into a
+  default-mode directory, and the signature check accepted any Apple certificate for
+  the team. Checking the requirement against the 0.8.8 and 0.9.0 bundles also showed
+  `codesign -R` was handed bare text, which it reads as a file path: run by hand on
+  macOS 27.2 the old argument fails closed ("invalid requirement specification"), so
+  the in-app install was rejecting good releases at its last step.
+- **Decision.** Every request, first hop or redirect, must be `https`, default port,
+  no userinfo, on `api.github.com`, `github.com`, `objects.githubusercontent.com` or
+  `release-assets.githubusercontent.com`; ureq follows nothing itself and each
+  `Location` is checked before the next request. The zip's central directory is read
+  in-process (std only, no new crate) and refused when an entry is absolute, has a
+  `..` component, sits behind a symlink, or is a symlink pointing outside the root;
+  zip64, multi-disk, a trailing comment or a local header naming a different entry
+  are refused too, none of which `ditto -c -k --keepParent` writes. `ditto` then
+  expands into a directory created fresh with mode `0700`, and the tree is walked
+  for the same symlink rule. The requirement is the designated requirement
+  `release.sh`'s Developer ID signing produces: the bundle id, Apple's anchor, the
+  Developer ID CA extension on the intermediate (`…100.6.2.6`), the Developer ID
+  Application extension on the leaf (`…100.6.1.13`) and the running app's team,
+  passed as `=text`.
+- **Open.** Provenance is undecided and Mitch's call: `SHA256SUMS` comes from the
+  same release as the zip, so it proves integrity and nothing about origin. Two
+  options: `gh attestation` (GitHub-signed build provenance, verified against the
+  repo, needs the build or an attest step to run in Actions, where today's build is
+  local), or minisign over `SHA256SUMS` with the public key in the binary (works
+  with the local build, adds key custody and a verifier to the app).
+- **Rejected.** Extracting in-process with a zip crate: a new dependency, and the
+  bundle's modes, symlinks and AppleDouble entries are `ditto`'s own format to
+  undo. Pinning the team id as a constant: the running app's own signature is
+  already the root, and a constant would break forks that sign their own builds.
+
+### 2026-11-30 · Agents: context is a percentage only against a known window, else raw tokens
+
+- **Context.** The session card's context bar (2026-11-27) divided the transcript's last
+  input + cache tokens by a guessed window: 200k until the count passed it, then 1M, so
+  a 1M session read up to five times too high below 200k. Looked for a real source on
+  this machine (Claude Code 2.1.x): no transcript line, session file
+  (`sessions/<pid>.json`) or settings field names the window. Assistant lines carry
+  `requestedModel` and `message.model`, but as a bare id (`claude-opus-5-5`,
+  `claude-fable-5-2`) in sessions that ran to 300k-809k tokens, and the settings model
+  was the alias `fable`. The `[1m]` suffix appears only when the user writes it into a
+  model setting, and its absence does not mean 200k. A model-to-window table would be a
+  second guess that goes stale with every model and plan.
+- **Decision.** The window is known only when the last named model id
+  (`requestedModel`, else `message.model`; `<synthetic>` ignored; a later `/model`
+  replaces it) ends in `[1m]`: then 1M (`claude_sessions::window_of`). The snapshot gains
+  `contextTokens` (always, when the transcript has usage) beside `contextPct` (only with
+  a known window; no new command). The tile shows the bar and percentage when it has
+  one, else `ctx 412k tokens` with no bar and no tone (`contextReading`, packages/tui).
+  Never a percentage of a guessed window. Today that means most sessions show raw
+  tokens; when Claude Code records the window or a `[1m]` id, the bar returns with no
+  change here.
+
+### 2026-11-30 · A poisoned Mutex panics; `lock().unwrap()` is the one sanctioned unwrap
+
+- **Context.** About 170 of the Rust `unwrap`s outside tests are `Mutex::lock()`
+  (`updates.rs`, `plugins.rs`, `agents.rs`, `power.rs`, `widgets.rs`, …), against the
+  "no `unwrap()` outside tests" rule, with no recorded reason (readiness review
+  2026-11-08, section 4). A lock is poisoned only when a thread panicked while holding
+  it, so the data behind it may be half-updated.
+- **Decision.** Record the policy rather than add a `lock_or_recover` helper. A poisoned
+  lock panics the thread that finds it: a panic is a bug, and a runner, registry or
+  report that a panicking writer left half-updated is worse to keep serving than to stop
+  on. On the main thread (sync Tauri commands, AppKit callbacks) that ends the app; on a
+  worker it ends that worker, and the next caller of the same lock panics in turn, so
+  the failure stays loud rather than drifting. Nothing behind these locks is the only
+  copy of anything the user made: config is on disk, and caches, reports and registries
+  are rebuilt at launch. `lock().unwrap()` (and `RwLock` `read`/`write`) is therefore the
+  one sanctioned `unwrap` outside tests besides the proven-infallible case. Recovery with
+  `unwrap_or_else(|e| e.into_inner())` is for a lock whose data has no invariant to
+  break, with a comment saying so; today that is `appearance.rs` (a channel `Sender`)
+  and `screenshots.rs` (a `()` gate).
+- **Rejected.** A `lock_or_recover` helper at every site: it would keep serving whatever
+  state the panic left, silently, and touch some 170 lines across files under active
+  work for no change in what a user sees on a healthy run. Turning on
+  `clippy::unwrap_used`: it would need an `#[allow]` per lock site or a wrapper, the
+  same churn.
+
+### 2026-11-30 · A Wi-Fi password joins through CoreWLAN, never on networksetup's argv
+
+- **Context.** The wifi panel joined a new network with
+  `networksetup -setairportnetwork <iface> <ssid> <password>`, so the password sat on
+  argv for the life of the process, readable by `ps` (readiness review 2026-11-08,
+  section 4).
+  `networksetup` takes the password nowhere else: not stdin, not the environment.
+- **Decision.** A join with a password calls CoreWLAN in-process
+  (`corewlan::associate`): `scanForNetworksWithName:error:` for the SSID, the strongest
+  hit, `associateToNetwork:password:error:`. A join without one (a known network, its
+  password in the keychain) keeps `networksetup`, which then carries only interface and
+  SSID. `wifi::connect_plan` decides, and its tests prove the password never reaches an
+  argv; another test checks the selectors' type encodings against the CoreWLAN on the
+  machine. No fallback to argv: a CoreWLAN failure is reported, not retried the old way.
+  The leading-dash password guard is gone with the argument it guarded.
+- **Rejected.** Writing the password to the keychain first and joining without it: the
+  Wi-Fi item lives in the System keychain, which needs admin rights.
+- **Open.** Unverified live: whether the scan finds the SSID without Location Services
+  (macOS 14+ redacts SSIDs in scan results; the scan is by name, so it may still
+  match), and that the join asks for nothing (invariant 1). A failure there shows as
+  "<ssid> not found nearby" or CoreWLAN's own error in the panel.
+
+### 2026-11-30 · Plugins get the configure screen, and may declare services
+
+- **Context.** In 0.9 widgets moved their settings to a configure screen per widget
+  (2026-11-27). Plugins still rendered permissions, prerequisites and settings inline
+  on the Plugins page through the same kit, and had no way to take several of a kind.
+- **Decision.** The widget configure screen becomes `ConfigureScreen`, shared: a
+  `kind` (`widget` | `plugin`) sets the crumb, back button and copy; a plugin is passed
+  in the widget row's shape (`pluginAsWidget`, a build failure counting as the error)
+  with its own status line, its manifest description, and its permissions as an extra
+  section above Services. The Plugins page becomes an inventory like Widgets: toggle,
+  status, **configure**, restart, remove, and one line saying what it is, what it asks
+  macOS for (so an ask is still named before enabling) and what is configured
+  (`configureSummary`, shared with Widgets). No new keyboard handling: the screen
+  behaves exactly as the widget one does.
+- **Services.** A plugin manifest may declare `services` with the widget shape and
+  rules (`validate_service_types`, now shared by both loaders: ≤ 8 types, file-safe
+  unique type words, each type's settings held to the settings rules). Instances live
+  in the same `config.widgetServices` map under the plugin id, secrets in the Keychain
+  under `widget/<plugin>/<service>/<KEY>`. The service gets `SCUTTLER_SERVICES`, the
+  complete instances only (invariant 12); tick mode re-reads every tick, stream mode
+  at start, so a change needs a restart there (as plain settings already do).
+- **IPC.** No new command (still 84): `widget_secret_set`/`widget_secret_keys` with a
+  `service` already check the configured instance; the type lookup now falls back from
+  widgets to plugins.
+- **Alternatives.** A separate `pluginServices` config key: a second copy of the same
+  shape for no gain, since widget and plugin ids already share `config.widgets`.
+  Copying the configure screen into the Plugins page: two screens to keep alike.
+
+### 2026-11-30 · CI: actions pinned by SHA, secrets scanned blocking, audits informative
+
+- **Context.** Readiness review section 4 (release pipeline): actions on mutable tags in
+  the job holding `HOMEBREW_TAP_TOKEN`, repo variables interpolated into `run:`,
+  `install.sh` running Homebrew's installer from `HEAD` with no `main()`, and no gitleaks
+  or audit step in CI (hooks only). 0.9.1 ships on this pipeline, so nothing may change
+  what a run does.
+- **Decision.** Every third-party action in `release.yml` and `verify.yml` is pinned to
+  the commit its major tag pointed at that day, with a `# vX.Y.Z` comment Dependabot
+  keeps current; `dtolnay/rust-toolchain` has no version tags, so it is pinned to its
+  `stable` branch head (`# stable`, toolchain still floats via the input's default) and
+  is refreshed by hand. `vars.*` and PR SHAs reach scripts through `env:` only.
+  `install.sh` runs from a `main()` called on its last line, and fetches Homebrew's
+  installer at a fixed commit; refresh that commit when Homebrew changes what a fresh
+  install needs, or at a release that touches the installer. CI gains a `gitleaks` job
+  (whole history, pinned binary checked by sha256), which **blocks**: a leak is never
+  someone else's PR's problem. It gains an `audit` job (`pnpm audit --prod`,
+  `cargo audit` on the app's `Cargo.lock`, pinned binary checked by sha256) that is
+  **informative**: findings become a warning annotation on a green run.
+- **Rejected.** Failing the check on an advisory: a new advisory lands on every open PR
+  at once regardless of what it touched, and blocks them until an upstream fix exists.
+  Dependabot alerts and its update PRs are where an advisory is acted on; the release
+  checklist reads the latest `audit` job. Third-party wrapper actions for gitleaks and
+  cargo-audit: each is another mutable dependency in CI for what one pinned binary does.
+
+### 2026-11-30 · Agents: session tiles move by state, in CSS, without illustration
+
+- **Context.** The Notion card "Agent animations on session tiles". The session card
+  (2026-11-27) shipped still after its illustration round was turned down ("let's go
+  in without illustration for now", animations later). This is the later: motion from
+  the tiles' existing treatments, no new artwork, no emoji.
+- **Decision.** `tileMotion(state)` (format.ts, tested) maps the wire state to a motion
+  class: `working` sweeps a faint accent band across the tile every 2.8 s;
+  `attention` dips its warn fill toward the ground and back in step with the glyph's
+  1.6 s breathe; `done` (unread) settles its check in once (0.42 s) and is then still;
+  `read`, `idle` and unknown states do not move. The state glyphs keep their own spin
+  and breathe. Each loop is a pseudo-element on its own layer (`will-change`)
+  animating transform or opacity only, in a tile with `contain: paint`, so the
+  compositor runs it and nothing repaints per frame (the bar's 2026-11-05 fix, see
+  bar.css). Reduce Motion removes the layers and the settle.
+- **Cost.** The card exists only while its box is hovered, so with the card closed, or
+  open on quiet agents, nothing loops. The card renders in the bar window and the site
+  demo, never the launcher, so the keystroke path is untouched. No new command, field
+  or illustration.
+- **Rejected.** Animating `background-position` for done's stripes or a border colour
+  for working: both repaint the tile every frame.
+
+### 2026-11-30 · The empty prompt suggests what you have been launching
+
+- **Context.** Summon showed the input line and nothing else (PRD §4.2, §5.3; open
+  question 3 since v1). Mitch, with Raycast's root view as the reference: larger, shows
+  suggestions, most recent apps, Enter launches the thing; and an unfinished line, "if
+  the thing has configuration, we".
+- **Decision.** On an empty query `launchRows` returns suggestions: indexed items with
+  launch history, most used first (`suggest`, `packages/core/ranking.ts`), up to 7,
+  under one `# suggestions` header. The header is a row tall, so the panel stays inside
+  the 8-row footprint and the window height stays whole rows. The first row is selected
+  as on any list, so summon then Enter launches it; ⌘1–7, ⌥⏎ and the mouse work as on
+  matches. The first keystroke replaces the list. No history, no list: the cold-start
+  rule (suggest nothing rather than guess) holds.
+- **The signal is the frecency map the panel already holds** (launch count in the past 5
+  days plus a residual, `frecency.rs`): fetched at mount and on every `panel-shown`, so
+  the rows render from memory on summon. No new command, no new storage, no new round
+  trip; the resize on show is the one that already ran. "Most recent" is therefore
+  "most launched lately", not strict last-launched order: that needs timestamps the
+  snapshot does not carry.
+- **System commands are never suggested**, however often they run: the first row is one
+  reflexive Enter from firing, and that Enter must not sleep, lock or empty the trash.
+  Apps, settings panes, links and scuttler's own actions qualify. Panels, plugins,
+  widgets and scripts do not appear yet: they open without `execute`, so they have no
+  launch history to rank by.
+- **Configuration.** A row whose item has a page in scuttler's Settings gets ⌥⏎
+  "configure" (`RowEnter` `configure` → the existing `open_settings { tab }`), shown in
+  the hint column while ⌥ is held like every secondary action: the theme switcher,
+  next wallpaper and colour picker actions, and the Theme, Agents, Plugins and
+  AeroSpace panel rows. It applies to matched rows as well as suggested ones. Plugin
+  panels and scripts get nothing: there is no per-plugin or per-script settings page to
+  open, and a guess at the Plugins page would be a label that lies.
+- **Shared, not copied.** `Row.section` and the header line live in `packages/core` and
+  the kit `Launcher`, so the site demo shows the same empty state from its seeded
+  frecency (invariant 10).
+- **Rejected.** A new `get_recent` command or a `last_ts` field for strict recency
+  (IPC and a type change for a first cut; revisit if the order feels wrong). An action
+  bar at the foot as Raycast has: a ninth row, and ⌥ already reveals the secondary
+  action. Favourites or pinning: new storage. Seeding the list with popular apps on a
+  cold database: a guess.
+
+### 2026-11-30 · Summon timing: opt-in, stamped on existing events, read by `scripts/timing.sh`
+
+- **Context.** The receipt's "hotkey → panel visible" was 0.32 ms: the Rust
+  `show_and_make_key` call, not what the user sees. Nothing measured the first painted
+  frame, keystroke to results on screen, or Enter to the panel gone.
+- **Decision.** Launched with `SCUTTLER_TIMING=1` (only `scripts/timing.sh --record`
+  does that), Rust stamps its wall clock in epoch ms onto the payloads of the existing
+  `panel-shown` and `panel-hidden` events; the panel (`lib/perf.ts`) measures against
+  them after the next paint (rAF, then a posted message) and sends each sample back as
+  a `timing-sample` event, which `timing.rs` appends to
+  `~/Library/Logs/scuttler-timing.log`. Metrics: `summon` (hotkey → first frame, tagged
+  with how long the panel had been hidden), `keystroke` (first unreported input →
+  results painted), `enter` (Enter → `panel.hide()` returned), and `show` (the native
+  half, logged by Rust). `scripts/timing.sh` prints n / p50 / p95 / max per metric and
+  splits summon into warm (hidden < 10 s) and cold (hidden >= 60 s).
+- **Off means off.** Without the variable the payloads are null, the panel schedules
+  nothing, no listener is registered and the log is never opened; the cost is one
+  cached bool per show/hide. The old always-on `console.log` per keystroke is gone with it.
+- **Not a command.** A JS → Rust event, listened for only when timing is on, carries
+  the samples; the command count stays at 84 (invariant 3).
+- **Clock.** Cross-process numbers compare the webview's `Date.now()` with Rust's
+  `SystemTime`: the same clock, 1 ms resolution. Keystroke stays inside the webview on
+  `performance.now()`.
+
+### 2026-11-30 · The panel's webview is throttled while hidden, never suspended
+
+- **Context.** The panel hides with `orderOut` (tauri-nspanel's `hide`), so WebKit sees
+  the page as hidden. The main window set no `backgroundThrottling`, which leaves
+  WebKit's default inactive scheduling policy, suspend (tauri-utils documents it as the
+  default, and the bar already opts out with `disabled`, bar.rs). A suspended
+  WebContent process has to be resumed before it can process `panel-shown` and paint,
+  which is the first suspect for a slow first frame after the panel sat hidden.
+- **Decision.** `"backgroundThrottling": "throttle"` on the main window: hidden, the
+  page's timers stay throttled but the process is never suspended. No process, window,
+  watcher or cache is added. The panel also drops a non-setup tenant on `panel-hidden`
+  (the next summon dropped it anyway, `summonedMode`), so a hidden Wi-Fi or agents
+  panel stops polling instead of ticking forever in a webview that no longer suspends.
+- **How we know.** `scripts/timing.sh`: cold summon p50/p95 should fall to the warm
+  numbers. If cold is still well above warm, the next step is `disabled` (as the bar);
+  if warm and cold were already equal before this change, revert it. Check
+  `scripts/mem.sh --webkit` too: an unsuspended WebContent process may keep caches it
+  used to drop.
+
+### 2026-11-30 · A content security policy, and each window calls only its own commands
+
+- **Context.** The open-source readiness review (`docs/reviews/2026-11-08-opensource-readiness.md`
+  §4): `csp` was `null` and one capability named every window, so Tauri allowed all 84
+  commands to each. A plugin's `cell.js`/`panel.js` is imported as a `blob:` module
+  into the bar's and the launcher's own realm, where `__TAURI_INTERNALS__` reached
+  `write_config` (every consent toggle), `setup_run`, `hooks_install` and the
+  installers. `script_action` passed an `open` value to `/usr/bin/open` unchecked.
+  PLUGINS.md said "the UI never calls Tauri", which was a convention.
+- **Decision: the policy.** `default-src 'none'; script-src 'self' blob:; style-src
+'self'; img-src 'self' asset: data:; connect-src 'self' ipc:; base-uri 'none';
+form-action 'none'`. `'self'` is the Vite bundle. `blob:` is the plugin loader
+  (`src/plugins/loader.ts`: the plugin's built module and its shared-module shims).
+  `asset:` is the asset protocol, scoped as before to `$APPDATA/icons` and
+  `$APPDATA/thumbs` (app icons, favicons, screenshot and wallpaper thumbnails).
+  `data:` is two inlined SVGs: the About icon (Vite inlines assets under 4 KB) and the
+  theme's checkmark in a CSS variable. `ipc:` is Tauri's command channel; without it
+  every `invoke` falls back to the slower postMessage path. `'self'` under
+  `connect-src` covers Vite's modulepreload polyfill on a WebKit without native
+  support. No font source: the app uses system fonts. No inline script or style, no
+  `eval`, no host: a webview makes no network request, plugin UI included. Tauri
+  serves the header from its own protocol, so `tauri dev` (pages straight from Vite)
+  is not covered; a release build is.
+- **Decision: the split.** Any file under `src-tauri/permissions/` gives the app an ACL
+  manifest, after which Tauri refuses an app command a window's capability does not
+  name. One permission and one capability per window kind: `panel` (`main`), `bar`
+  (`bar-*`), `settings`, `loupe`, each listing exactly the commands that window's code
+  calls. Settings alone holds `write_config`, `setup_run`, `hooks_install`,
+  `plugin_install`/`remove`/`permission_fix`, `widget_install`/`remove`/`tick`/
+  `secret_set`/`secret_keys`/`auth`/`auth_cancel`, `theme_install`/`update`/`remove`,
+  `desktop_install`/`adopt`/`toml`/`corner_radius` and `wallpaper_pick`; it loads no
+  plugin code. `reindex` is registered and granted to no one (nothing calls it).
+- **Decision: one new command, `panel_write_config` (85).** The launcher wrote the whole
+  config from three places: the theme panel, the light/dark policy, first-launch setup.
+  It now sends the same config to a command that re-reads the file and takes only the
+  keys those screens own (`config::panel_merge`): `theme`, the appearance policy,
+  `appearance.everywhere`/`editors`, `hotkey`, `bar.enabled`, `agents.monitor`/`usage`/
+  `claudeCreds`, `desktop.tiling.enabled`, and clearing `setupPending`. A malformed
+  file refuses, as `add_quicklink` does. The write that turns the agents monitor on
+  registers the Claude hook in Rust and reports it, so setup no longer needs
+  `hooks_install`.
+- **Decision: `open`.** An `open` action takes an `http(s)` URL, or an absolute path
+  (`~/` allowed) to an existing file or folder that opening does not run
+  (`open_target.rs`). Refused: other schemes, relative values, app and code bundles,
+  files with an execute bit, launcher types (`.command`, `.terminal`, `.pkg`, `.jar`,
+  `.webloc`, …); a symlink is judged by its target. A refusal is a toast and a log
+  line. SCRIPTS.md used to offer "a URL, file, or app": a script that wants an app
+  launched does it itself.
+- **What this does not do.** It is not a sandbox. A plugin's service runs as the user.
+  Plugin UI shares its window's realm, so it can call whatever that window is granted
+  (the launcher's `run_bang`, `execute`, clipboard history, `plugin_send` to any
+  plugin, including the built-in updates provider's sudoers request, which still ends
+  at Apple's admin dialog) and can drive the window's own screens, setup's answers
+  included. The split takes away the reach no launcher or bar screen has. The exec-bit
+  rule also refuses documents on volumes that mark every file executable (exFAT, some
+  SMB mounts).
+- **Rejected.** Checking the window label inside each command: 21 hand-written guards
+  against one declarative list Tauri enforces before the handler runs. Narrow typed
+  setters (`theme_pick`, `setup_apply`) instead of `panel_write_config`: two commands,
+  and setup's rules (`applySetup`, pure and tested) would move into Rust. Leaving
+  `hooks_install` with the launcher: a write to `~/.claude` any plugin panel could
+  call without the monitor being on. An iframe or a second webview per plugin: the
+  real boundary, and a redesign of the kit's single React instance; its own decision
+  if third-party plugins grow.
+- **Tests.** `surface_tests.rs` reads `tauri.conf.json`, `lib.rs` and the permission
+  files: the policy's sources, every registered command granted somewhere, the
+  settings-only set. `src/window-reach.test.ts` walks each window's imports: an
+  `invoke` without a grant fails, and so does a grant nothing uses. Not proven here:
+  the four windows under the policy in a release build (the live checklist is in the
+  backlog item).
+
+### 2026-11-29 · Updates: App Store apps upgrade one job each, and the count follows the run
+
+- **Context.** "Update everything" upgraded Homebrew and pnpm, and every App Store app
+  stayed. Three causes: all seven apps were one `mas upgrade`, which first downloads
+  Final Cut Pro (gigabytes, one line of output); a panel run silent for 15 minutes is
+  killed as stalled; and the bar re-checked only when the whole queue drained (that day's
+  run also died to an app relaunch mid-download). Mitch: the count should be close to
+  live, each upgrade reflected in the bar soon after it lands.
+- **Decision.** A root source (mas) always queues one job per pending app; the one
+  approval sheet still covers them all. A root run may stay silent for 3 hours before
+  it is stalled (`sudo -n` cannot wait at a prompt, the hang the 15 minutes guards).
+  After every job the job's package leaves the cached report at once when it exited 0,
+  and its source is re-checked on its own thread; the full re-check still runs when the
+  queue drains. Inside one `brew upgrade`, each line Homebrew prints when a package is in (the
+  `…/Cellar/<name>/<version>: N files` summary, `<name> was successfully upgraded!`) drops that package as it lands.
+- **Rejected.** Polling faster while a run is in flight: it counts what the package
+  manager reports, not what landed, and runs every check for one change.
+
+### 2026-11-29 · A widget can say it is busy; the media cell claps while downloading
+
+- **Context.** The quiet media cell (0.9.1) dropped the count and the accent, and with
+  them any sign that a download was running. Mitch wanted the accent back for that one
+  state, and the clapperboard's clapper opening and closing.
+- **Decision.** `WidgetView` gains `busy` (bool, absent = false): the thing the widget
+  watches is working. The bar moves the glyph: the clapperboard is a `packages/tui`
+  copy of lucide's paths with the arm in its own group, clapping on its hinge for
+  ~0.5 s of every 2.4 s; any other glyph breathes like a working agent. A cell that
+  needs setup or whose tick failed does not move; reduced motion stops it. The arr
+  widget sets `busy` and the `accent` tone while an *arr download runs and nothing is
+  in error (a warning keeps amber, and still claps). The bar is not the hot path; the
+  arm is a transform with `will-change`, as the agent spinner is. No new command.
+- **Rejected.** A frame-swapped icon (two glyphs alternating): it jumps rather than
+  claps. Animating lucide's own SVG by child index: breaks silently when lucide
+  reorders the paths.
+
 ### 2026-11-28 · The Wi-Fi cell becomes a network cell
 
 - **Context.** "Online" meant the Wi-Fi link was up, so a Mac on Ethernet showed a red

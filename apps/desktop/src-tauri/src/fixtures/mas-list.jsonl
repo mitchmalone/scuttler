@@ -1,0 +1,8 @@
+{"adamID":424389933,"bundleID":"com.apple.FinalCut","name":"Final Cut Pro","path":"/System/Volumes/Data/Applications/Final Cut Pro.app","version":"13.0"}
+{"adamID":409183694,"alternateNames":["Apple Keynote","Keynote.app"],"bundleID":"com.apple.iWork.Keynote","displayName":"Keynote.app","name":"Keynote","path":"/System/Volumes/Data/Applications/Keynote.app","version":"14.5"}
+{"adamID":361304891,"bundleID":"com.apple.Numbers","name":"Numbers","path":"/System/Volumes/Data/Applications/Numbers Creator Studio.app","version":"16.0"}
+{"adamID":409203825,"bundleID":"com.apple.iWork.Numbers","name":"Numbers","path":"/System/Volumes/Data/Applications/Numbers.app","version":"14.5"}
+{"adamID":361309726,"alternateNames":["Pages","Apple Pages","Pages Creator Studio.app"],"bundleID":"com.apple.Pages","fileSystemName":"Pages Creator Studio.app","hasReceipt":true,"name":"Pages","path":"/System/Volumes/Data/Applications/Pages Creator Studio.app","useCount":19,"version":"16.0"}
+{"adamID":409201541,"alternateNames":["Apple Pages","Pages.app"],"bundleID":"com.apple.iWork.Pages","fileSystemName":"Pages.app","hasReceipt":true,"name":"Pages","path":"/System/Volumes/Data/Applications/Pages.app","useCount":26,"version":"14.5"}
+{"adamID":585829637,"bundleID":"com.todoist.mac.Todoist","name":"Todoist","path":"/Applications/Todoist.app","version":"9.36.2"}
+{"adamID":497799835,"bundleID":"com.apple.dt.Xcode","name":"Xcode","path":"/System/Volumes/Data/Applications/Xcode.app","version":"27.2"}

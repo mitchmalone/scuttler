@@ -1,0 +1,63 @@
+{
+  "resultCount": 6,
+  "results": [
+    {
+      "wrapperType": "artist",
+      "artistType": "Software Artist",
+      "artistName": "Apple",
+      "artistLinkUrl": "https://apps.apple.com/us/developer/apple/id284417353",
+      "artistId": 284417353
+    },
+    {
+      "wrapperType": "software",
+      "kind": "mac-software",
+      "artistId": 284417353,
+      "trackId": 409183694,
+      "trackName": "Keynote",
+      "bundleId": "com.apple.iWork.Keynote",
+      "version": "14.5",
+      "price": 0.0
+    },
+    {
+      "wrapperType": "software",
+      "kind": "mac-software",
+      "artistId": 284417353,
+      "trackId": 361285480,
+      "trackName": "Keynote",
+      "bundleId": "com.apple.Keynote",
+      "version": "16.0",
+      "price": 0.0,
+      "formattedPrice": "Free"
+    },
+    {
+      "wrapperType": "software",
+      "kind": "software",
+      "artistId": 284417353,
+      "trackId": 361285481,
+      "trackName": "Keynote",
+      "bundleId": "com.apple.Keynote",
+      "version": "17.0",
+      "price": 0.0
+    },
+    {
+      "wrapperType": "software",
+      "kind": "mac-software",
+      "artistId": 284417353,
+      "trackId": 497799835,
+      "trackName": "Xcode",
+      "bundleId": "com.apple.dt.Xcode",
+      "version": "27.2",
+      "price": 0.0
+    },
+    {
+      "wrapperType": "software",
+      "kind": "mac-software",
+      "artistId": 284417353,
+      "trackId": 634148309,
+      "trackName": "Logic Pro",
+      "bundleId": "com.apple.logic10",
+      "version": "12.0",
+      "price": 199.99
+    }
+  ]
+}

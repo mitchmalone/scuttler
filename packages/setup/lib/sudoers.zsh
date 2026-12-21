@@ -2,7 +2,9 @@
 # app's `awake` switch macOS sleep off while a hold is armed, and back on
 # (DECISIONS 2026-10-01), and lets the updates panel run `mas upgrade`, which
 # mas 7 requires root for (DECISIONS 2026-11-06; the app shows the system
-# approval sheet — Touch ID, Apple Watch or password — before each run). Exact
+# approval sheet — Touch ID, Apple Watch or password — before each run), and
+# `mas install | get | uninstall <one App Store id>`, to replace a superseded
+# app with the one that took its place (DECISIONS 2026-12-03). Exact
 # commands, for this user only, no password. The mas the rule names is
 # scuttler's root-owned copy under /usr/local/libexec/scuttler, never
 # Homebrew's: sudo checks the path, not its owner, and a user-writable path in
@@ -57,19 +59,27 @@ sc_sudoers_rule() {
   local user="${SCUTTLER_RULE_USER:-${USER:-$(id -un)}}" copy aliases="SCUTTLER_SLEEP"
   _sc_sudoers_valid_user "$user" || sc_die "sudoers: not a user name: $user"
   copy="$(sc_sudoers_mas_copy)"
+  # One App Store id, nine or ten digits. Not `*`: sudo's `*` runs across
+  # arguments, so `uninstall *` would also be `uninstall --all`.
+  local d9='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+  local d10="${d9}[0-9]"
   cat <<RULE
 # Written by \`scuttler sudoers on\`; \`scuttler sudoers off\` removes it.
 # Lets scuttler's awake switch macOS sleep off while a hold is armed, and back on.
 Cmnd_Alias SCUTTLER_SLEEP = /usr/bin/pmset -a disablesleep 1, /usr/bin/pmset -a disablesleep 0
 RULE
   if [[ -n "$(sc_sudoers_mas_bin)" ]]; then
-    aliases="SCUTTLER_SLEEP, SCUTTLER_UPDATES"
+    aliases="SCUTTLER_SLEEP, SCUTTLER_UPDATES, SCUTTLER_REPLACE"
     cat <<RULE
 # Lets the updates panel upgrade App Store apps (mas requires root); the app
 # asks for Touch ID, Apple Watch or your password before each run. The path is
 # scuttler's root-owned copy of mas, not Homebrew's: a user-writable path in a
 # NOPASSWD rule would be root for anything running as you.
 Cmnd_Alias SCUTTLER_UPDATES = ${copy} upgrade, ${copy} upgrade *, ${copy} update, ${copy} update *
+# Lets the updates panel replace a superseded App Store app: install (or get)
+# the new one, then uninstall the old one, after the same approval. Exactly
+# one App Store id per command, nine or ten digits, and no options.
+Cmnd_Alias SCUTTLER_REPLACE = ${copy} install ${d9}, ${copy} install ${d10}, ${copy} get ${d9}, ${copy} get ${d10}, ${copy} uninstall ${d9}, ${copy} uninstall ${d10}
 RULE
   else
     print -r -- "# mas was not installed when this was written; rerun \`scuttler sudoers on\` after installing it."
@@ -233,7 +243,7 @@ sc_sudoers() {
       _sc_sudoers_install "$@" || return 1
       _sc_sudoers_record
       if [[ -n "$(sc_sudoers_mas_bin)" ]]; then
-        sc_ok "awake can switch macOS sleep off while it holds; the updates panel can upgrade App Store apps after the approval sheet"
+        sc_ok "awake can switch macOS sleep off while it holds; the updates panel can upgrade and replace App Store apps after the approval sheet"
       else
         sc_ok "awake can switch macOS sleep off while it holds (no mas: rerun after installing it for App Store updates)"
       fi ;;

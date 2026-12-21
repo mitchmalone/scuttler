@@ -20,7 +20,9 @@ tauri = { version = "2", features = [
   "image-png",
 ] }
 tauri-plugin-global-shortcut = "2"
-tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", branch = "v2.1" }
+# Pinned by rev (DECISIONS 2026-11-30): a bump means reading the upstream diff and
+# running the focus checklist, not following the v2.1 branch.
+tauri-nspanel = { git = "https://github.com/ahkohd/tauri-nspanel", rev = "3ffa93ed14e0f8e857e43619b4157f2a685d35a4" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 # Agent screen rules (rules.rs): both already in the tree through tauri, so no new weight.
@@ -40,6 +42,7 @@ objc2-app-kit = { version = "0.3", features = [
   "NSImageRep",
   "NSBitmapImageRep",
   "NSGraphics",
+  "NSGraphicsContext",
   "NSPasteboard",
   "NSScreen",
   "NSColor",
@@ -53,7 +56,7 @@ block2 = "0.6"
 # localauth.rs: the system approval sheet (Touch ID, Apple Watch, password) before a
 # root upgrade runs in the panel (DECISIONS 2026-11-06).
 objc2-local-authentication = { version = "0.3", features = ["LAContext", "LAPublicDefines", "LAError", "block2"] }
-objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSObjCRuntime", "NSGeometry", "NSNotification", "NSOperation", "NSURL", "NSError"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSArray", "NSData", "NSDictionary", "NSProcessInfo", "NSFileManager", "NSObjCRuntime", "NSGeometry", "NSNotification", "NSOperation", "NSURL", "NSError"] }
 image = { version = "0.25.10", default-features = false, features = ["png", "ico", "jpeg"] }
 tauri-plugin-autostart = "2.5.1"
 ureq = "2"

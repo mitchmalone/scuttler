@@ -62,11 +62,20 @@ sc_hash() {
   /usr/bin/shasum -a 256 -- "$1" | /usr/bin/cut -d' ' -f1
 }
 
-# Write stdin to a file atomically (same directory, then rename).
+# Write stdin to a file atomically (same directory, then rename). A symlink is
+# written through: the file it points at gets the content and the link stays,
+# so a dotfile kept in the user's own repo stays theirs. A directory (or a link
+# to one) is refused: rename would drop the file inside it instead.
 sc_write_atomic() {
   local target="$1" tmp
+  [[ -L "$target" ]] && target="${target:A}"
+  if [[ -d "$target" ]]; then
+    sc_err "$(sc_tilde "$1"): is a directory, not writing over it"; return 1
+  fi
   tmp="$(mktemp "${target:h}/.sc.XXXXXX")" || return 1
-  cat > "$tmp" && mv -f "$tmp" "$target"
+  if cat > "$tmp" && mv -f "$tmp" "$target"; then return 0; fi
+  rm -f "$tmp"
+  return 1
 }
 
 # Point a symlink at a target atomically (link beside it, then rename). Refuses
@@ -77,5 +86,6 @@ sc_symlink_atomic() {
     sc_err "$(sc_tilde "$target"): is a directory, not linking over it"; return 1
   fi
   tmp="${target:h}/.sc.link.$$"
-  ln -s "$source" "$tmp" && mv -f "$tmp" "$target"
+  # -h: a link to a directory at <target> is replaced, not moved into
+  ln -s "$source" "$tmp" && mv -fh "$tmp" "$target"
 }

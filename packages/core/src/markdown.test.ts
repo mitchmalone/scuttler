@@ -47,4 +47,29 @@ describe('parseMarkdownLite', () => {
     expect(blocks[2]).toMatchObject({ kind: 'bullet', indent: 1 })
     expect(blocks[3]).toMatchObject({ kind: 'numbered', marker: '1' })
   })
+
+  it('parses task items with their source line, before plain bullets', () => {
+    const blocks = parseMarkdownLite('# t\n- [ ] open\n  - [x] done\n- plain')
+    expect(blocks[1]).toEqual({
+      kind: 'task',
+      indent: 0,
+      checked: false,
+      line: 1,
+      spans: [{ text: 'open' }],
+    })
+    expect(blocks[2]).toMatchObject({
+      kind: 'task',
+      indent: 1,
+      checked: true,
+      line: 2,
+    })
+    expect(blocks[3]).toMatchObject({ kind: 'bullet' })
+  })
+
+  it('parses quote lines', () => {
+    expect(parseMarkdownLite('> said **so**\n>')).toEqual([
+      { kind: 'quote', spans: [{ text: 'said ' }, { text: 'so', bold: true }] },
+      { kind: 'quote', spans: [] },
+    ])
+  })
 })

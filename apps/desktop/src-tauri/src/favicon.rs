@@ -8,9 +8,9 @@ use std::{
 
 use url::Url;
 
-/// User-initiated favicon fetch for quicklinks — the one sanctioned network touchpoint in
-/// scuttler (DECISIONS 2026-08-09). Called exactly once, when a quicklink is added; never
-/// in the background.
+/// User-initiated favicon fetch for quicklinks: one request to the quicklink's own site,
+/// made exactly once, when a quicklink is added; never in the background (DECISIONS
+/// 2026-08-09; network is allowed for features since 2026-09-04, invariant 2).
 ///
 /// Quality order: apple-touch-icon (usually 180px) > `<link rel=icon>` with the largest
 /// `sizes` > conventional /apple-touch-icon.png > favicon.ico as the explicit last resort.

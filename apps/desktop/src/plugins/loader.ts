@@ -14,9 +14,10 @@
  * 3. the plugin's source has its shared specifiers rewritten to those blob
  *    URLs (`rewriteImports`) and is itself imported as a blob: URL.
  *
- * No custom protocol, no import map, no CSP change: everything is an
- * ordinary `import()` of a blob. The pure halves are unit-tested; the
- * `import()` itself is proven in the app.
+ * No custom protocol, no import map: everything is an ordinary `import()` of
+ * a blob, which is why the app's CSP says `script-src 'self' blob:` and
+ * nothing wider (tauri.conf.json, DECISIONS 2026-11-30). The pure halves are
+ * unit-tested; the `import()` itself is proven in the app.
  */
 
 declare global {

@@ -1,0 +1,38 @@
+# Moss — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for climate and fitness.
+# Background, surface and text are the card's. Primary is `green` and the accent; the
+# card accent is `yellow` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background.
+mode = "dark"
+
+accent = "#a3e35f"
+selection = "#304222"
+muted = "#646a63"
+
+background = "#0f1511"
+lighter_background = "#1a231c"
+
+foreground = "#eef4ea"
+dark_foreground = "#8a9088"
+light_foreground = "#c1c7bf"
+bright_foreground = "#eef4ea"
+
+red = "#ef6b5e"
+yellow = "#f2d366"
+orange = "#f09a4f"
+green = "#a3e35f"
+cyan = "#6fd6b8"
+blue = "#7fb4e6"
+magenta = "#d78fcb"
+brown = "#8a6a3a"
+
+bright_red = "#f2897e"
+bright_yellow = "#f5dc85"
+bright_green = "#b5e97f"
+bright_cyan = "#8cdec6"
+bright_blue = "#99c3eb"
+bright_magenta = "#dfa5d5"
+
+[launcher]
+sigil = "#f2d366"

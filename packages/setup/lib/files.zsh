@@ -209,15 +209,19 @@ sc_file_touched() {
   return 0
 }
 
-# Take the block out again (remove). Deletes the file if only whitespace is
-# left and we made it; drops the pre-touch copy. Status 1 if there was no block.
+# Take the block out again (remove). Deletes the file only if just whitespace
+# is left and we made it: no pre-touch copy means there was no file before the
+# first append. With a copy the file was theirs and stays; whitespace-only, it
+# gets the copy's bytes back. Drops the copy. Status 1 if there was no block.
 sc_touched_revert() {
   emulate -L zsh
   local target="$1" rest copy
   copy="$(sc_touched_copy_path "$target")"
   rest="$(sc_touched_strip "$target"; print -n x)" || { rm -f "$copy"; return 1; }
   rest="${rest%x}"
-  if [[ -z "${rest//[[:space:]]/}" ]]; then
+  if [[ -z "${rest//[[:space:]]/}" && -f "$copy" ]]; then
+    sc_write_atomic "$target" < "$copy" || return 1
+  elif [[ -z "${rest//[[:space:]]/}" ]]; then
     rm -f "$target"
   else
     print -rn -- "$rest" | sc_write_atomic "$target"

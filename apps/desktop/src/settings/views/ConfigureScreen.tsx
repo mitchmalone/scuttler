@@ -6,7 +6,7 @@ import {
 } from '@scuttler/tui'
 import { invoke } from '@tauri-apps/api/core'
 import { ArrowLeft, ChevronDown, ChevronRight, Plus } from 'lucide-react'
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { type ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 
 import type { Config, WidgetService } from '../../lib/config'
 import type { SetFn } from '../types'
@@ -19,20 +19,41 @@ import {
 } from '../widget-services'
 import { WidgetPrereqs, WidgetSettings, widgetStatus } from './widget-kit'
 
+/** Who owns the screen: the crumb, the back button and the copy follow it. */
+export type ConfigureKind = 'widget' | 'plugin'
+
+const BACK: Record<ConfigureKind, string> = {
+  widget: 'Widgets',
+  plugin: 'Plugins',
+}
+
 /**
- * Settings → Widgets → configure: one widget's own screen (Claude Design
- * `05 Widget services`, 5b; DECISIONS 2026-11-27). Its services, stacked and
- * collapsible, with Add service in the Services header; then its plain
- * settings and prerequisites. Every widget opens here, so the Widgets page
- * stays an inventory.
+ * Settings → Widgets (or Plugins) → configure: one widget's or plugin's own
+ * screen (Claude Design `05 Widget services`, 5b; DECISIONS 2026-11-27,
+ * 2026-11-30). Its services, stacked and collapsible, with Add service in the
+ * Services header; then its plain settings and prerequisites. Everything
+ * opens here, so the Widgets and Plugins pages stay inventories. A plugin is
+ * passed in the widget row's shape (`pluginAsWidget`), with its status line
+ * and anything of its own (permissions) in `extra`, shown under the header.
  */
-export function WidgetConfigure({
+export function ConfigureScreen({
+  kind,
   widget,
+  status,
+  description,
+  extra,
   config,
   set,
   onBack,
 }: {
+  kind: ConfigureKind
   widget: BarWidget
+  /** The head chip; a widget's tick status when absent. */
+  status?: string
+  /** A line under the head (a plugin's manifest description). */
+  description?: string
+  /** Sections of the owner's own, before Services; null when it has none. */
+  extra?: ReactNode
   config: Config
   set: SetFn
   onBack: () => void
@@ -55,9 +76,11 @@ export function WidgetConfigure({
       <div className="crumb">
         <button type="button" className="btn sm" onClick={onBack}>
           <ArrowLeft size={12} strokeWidth={1.8} aria-hidden />
-          Widgets
+          {BACK[kind]}
         </button>
-        <span>Widgets › {widget.name}</span>
+        <span>
+          {BACK[kind]} › {widget.name}
+        </span>
       </div>
       <header className="pagehead">
         <span className="pageicon" aria-hidden>
@@ -69,17 +92,22 @@ export function WidgetConfigure({
             className={`keychip${widget.error ? ' error' : ''}`}
             title={widget.error ?? undefined}
           >
-            {widgetStatus(widget, Date.now())}
+            {status ?? widgetStatus(widget, Date.now())}
           </span>
         </div>
       </header>
+      {description && <p className="pagedesc">{description}</p>}
       {types.length > 0 && (
         <p className="pagedesc">
-          Each service gets its own header in the bar card. A service missing a
-          required field is skipped: nothing is fetched for it until it&apos;s
-          complete.
+          {kind === 'widget'
+            ? 'Each service gets its own header in the bar card. '
+            : 'The plugin gets every complete service. '}
+          A service missing a required field is skipped: nothing is fetched for
+          it until it&apos;s complete.
         </p>
       )}
+
+      {extra}
 
       {types.length > 0 && (
         <Section
@@ -124,10 +152,10 @@ export function WidgetConfigure({
         </Section>
       )}
 
-      {types.length === 0 && !hasSettings && (
+      {types.length === 0 && !hasSettings && !extra && (
         <Section>
           <Block>
-            <p className="blk-hint">This widget has nothing to configure.</p>
+            <p className="blk-hint">This {kind} has nothing to configure.</p>
           </Block>
         </Section>
       )}

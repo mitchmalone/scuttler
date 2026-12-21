@@ -2,6 +2,13 @@ name: Bug report
 description: Something is broken
 labels: [bug]
 body:
+  - type: markdown
+    attributes:
+      value: >-
+        Please do not paste your `config.json` or the logbook: they can hold tokens and
+        personal paths. Quote only the lines that matter, with tokens, usernames and paths
+        redacted. A security problem goes through the Security tab ("Report a
+        vulnerability"), not an issue.
   - type: textarea
     id: what
     attributes:

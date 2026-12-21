@@ -1,0 +1,43 @@
+{
+  "resultCount": 3,
+  "results": [
+    {
+      "wrapperType": "software",
+      "kind": "mac-software",
+      "artistId": 284417353,
+      "artistName": "Apple",
+      "sellerName": "Apple Inc.",
+      "trackId": 409183694,
+      "trackName": "Keynote",
+      "bundleId": "com.apple.iWork.Keynote",
+      "version": "14.5",
+      "price": 0.0,
+      "formattedPrice": "Free",
+      "currency": "USD",
+      "minimumOsVersion": "14.0",
+      "trackViewUrl": "https://apps.apple.com/us/app/keynote/id409183694?mt=12"
+    },
+    {
+      "wrapperType": "software",
+      "kind": "mac-software",
+      "artistId": 284417353,
+      "artistName": "Apple",
+      "trackId": 497799835,
+      "trackName": "Xcode",
+      "bundleId": "com.apple.dt.Xcode",
+      "version": "27.2",
+      "price": 0.0
+    },
+    {
+      "wrapperType": "software",
+      "kind": "mac-software",
+      "artistId": 572688858,
+      "artistName": "Doist Inc.",
+      "trackId": 585829637,
+      "trackName": "Todoist: To-Do List & Planner",
+      "bundleId": "com.todoist.mac.Todoist",
+      "version": "9.36.2",
+      "price": 0.0
+    }
+  ]
+}

@@ -18,6 +18,7 @@ import {
   quicklinkRows,
   quicklinkWords,
   scriptRows,
+  sectionCount,
 } from '@scuttler/core/rows'
 import type {
   Clip,
@@ -26,7 +27,6 @@ import type {
   ScriptInfo,
   ScriptItem,
 } from '@scuttler/core/types'
-import { expandPlaceholders, placeholdersIn } from '@scuttler/core/url'
 import {
   type AskTurn,
   Launcher,
@@ -43,6 +43,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { parseAskLine } from './lib/ask'
 import { awakeWatchTick, freshAwakeMemory } from './lib/awake'
+import { linkAtEnter } from './lib/clipboard-link'
 import {
   type Config,
   DEFAULT_AGENTS_CONFIG,
@@ -50,7 +51,7 @@ import {
 } from './lib/config'
 import { applyDesktop } from './lib/desktop'
 import { SETUP_PANEL, summonedMode, toastedMode } from './lib/onboarding'
-import { markInput, reportResultsPainted } from './lib/perf'
+import { timer } from './lib/perf'
 import { appearanceOf, applyThemeEverywhere } from './lib/theme'
 import { applyTheme } from './lib/themes'
 import { useAppearancePolicy } from './lib/use-appearance-policy'
@@ -66,6 +67,7 @@ import { ClipboardPanelContainer } from './panels/ClipboardPanelContainer'
 import { DnsPanelContainer } from './panels/DnsPanelContainer'
 import { HelpPanelContainer } from './panels/HelpPanelContainer'
 import { PluginsPanelContainer } from './panels/PluginsPanelContainer'
+import { ScratchpadPanelContainer } from './panels/ScratchpadPanelContainer'
 import { ScreenshotsPanelContainer } from './panels/ScreenshotsPanelContainer'
 import { ThemePanelContainer } from './panels/ThemePanelContainer'
 import { WifiPanelContainer } from './panels/WifiPanelContainer'
@@ -87,6 +89,10 @@ const SCRIPT_DEBOUNCE_MS = 120
 const PANEL_MODE_HEIGHT = 480
 /** First-launch setup: one question per screen, with room for the real bar. */
 const SETUP_HEIGHT = 500
+/** The scratchpad is the one wide tenant, and the one that stays open when focus
+ * goes to another app (`pinned`, panel.rs): notes get pasted between apps. */
+const SCRATCHPAD_PANEL = 'scratchpad'
+const SCRATCHPAD_SHAPE = { width: 860, height: 600, pinned: true }
 /** How long a "Copied …" confirmation row stays before the panel hides itself. */
 const TOAST_MS = 1100
 /** Rows' worth of height a `?` conversation gets: pinned question in the header,
@@ -103,6 +109,7 @@ const PANEL_COMPONENTS: Record<string, React.FC<{ onClose: () => void }>> = {
   aerospace: AerospacePanelContainer,
   audio: AudioPanelContainer,
   clipboard: ClipboardPanelContainer,
+  scratchpad: ScratchpadPanelContainer,
   screenshots: ScreenshotsPanelContainer,
   help: HelpPanelContainer,
   plugins: PluginsPanelContainer,
@@ -155,6 +162,7 @@ const DEFAULT_CONFIG: Config = {
   shortcuts: {},
   searchFallback: 'https://www.google.com/search?q={query}',
   indexBookmarks: false,
+  clipboardHistory: true,
   theme: 'scuttler',
   themes: {},
   bar: { enabled: true, layout: DEFAULT_BAR_LAYOUT },
@@ -168,6 +176,7 @@ const DEFAULT_CONFIG: Config = {
   widgets: {},
   plugins: { disabled: [] },
   updates: undefined,
+  scratchpad: undefined,
   wallpaper: undefined,
   focusWallpaper: undefined,
 }
@@ -392,15 +401,27 @@ export default function App() {
   const refetchScripts = useCallback(() => {
     invoke<ScriptInfo[]>('get_scripts').then(setScripts).catch(console.error)
   }, [])
-  const refetchClips = useCallback(() => {
-    invoke<Clip[]>('get_clips').then(setClips).catch(console.error)
-  }, [])
+  const clipSearch =
+    parsed.mode === 'trigger' && parsed.trigger === 'clip' && !panelMode
+  const [clipRevision, setClipRevision] = useState(0)
+  const refetchClips = useCallback(() => setClipRevision((n) => n + 1), [])
+  useEffect(() => {
+    if (!clipSearch) return
+    let active = true
+    invoke<Clip[]>('get_clips')
+      .then((list) => {
+        if (active) setClips(list)
+      })
+      .catch(console.error)
+    return () => {
+      active = false
+    }
+  }, [clipSearch, clipRevision])
 
   useEffect(() => {
     refetchIndex()
     refetchFrecency()
     refetchScripts()
-    refetchClips()
     invoke<Config>('read_config')
       .then((c) => {
         setConfig(c)
@@ -409,7 +430,9 @@ export default function App() {
       .catch(console.error)
 
     const unlisteners = [
-      listen('panel-shown', () => {
+      // The payload is Rust's summon stamp, null unless SCUTTLER_TIMING is set.
+      listen<number | null>('panel-shown', (e) => {
+        timer.summoned(e.payload)
         setRaw('')
         setSelected(0)
         setScriptItems([])
@@ -420,8 +443,16 @@ export default function App() {
         setInputMode('launch')
         resetAsk()
         refetchFrecency()
-        refetchClips()
         inputRef.current?.focus()
+      }),
+      listen<number | null>('panel-hidden', (e) => {
+        timer.hidden(e.payload)
+        setRaw('')
+        setClips([])
+        // The next summon drops the tenant anyway; dropping it now unmounts its
+        // polling, which would otherwise keep ticking in the hidden (throttled,
+        // never suspended) webview (DECISIONS 2026-11-30).
+        setPanelMode(summonedMode)
       }),
       listen<string>('toast', (e) => {
         // Fresh slate under the confirmation: whatever was typed before the
@@ -468,14 +499,7 @@ export default function App() {
     return () => {
       for (const p of unlisteners) p.then((un) => un())
     }
-  }, [
-    refetchIndex,
-    refetchFrecency,
-    refetchScripts,
-    refetchClips,
-    resetAsk,
-    patchLastTurn,
-  ])
+  }, [refetchIndex, refetchFrecency, refetchScripts, resetAsk, patchLastTurn])
 
   // Script mode queries the script on a debounce; stale rows stay up meanwhile.
   const isScript = useCallback(
@@ -613,7 +637,8 @@ export default function App() {
       : parsed.mode === 'bang'
         ? 1
         : rows.length > 0
-          ? rows.length
+          ? // A section header (the empty prompt's suggestions) is a row tall.
+            rows.length + sectionCount(rows)
           : raw
             ? 1
             : 0
@@ -624,12 +649,15 @@ export default function App() {
         : panelMode
           ? PANEL_MODE_HEIGHT
           : INPUT_HEIGHT + rowCount * ROW_HEIGHT + BORDER
-    invoke('resize_panel', { height }).catch(console.error)
+    invoke(
+      'resize_panel',
+      panelMode === SCRATCHPAD_PANEL ? SCRATCHPAD_SHAPE : { height },
+    ).catch(console.error)
   }, [rowCount, panelMode])
 
   // Runs after the commit that rendered the new results — the §7 keystroke budget.
   useEffect(() => {
-    reportResultsPainted(rows.length)
+    timer.resultsRendered()
   }, [rows])
 
   const clampedSelection = Math.min(selected, Math.max(rows.length - 1, 0))
@@ -646,16 +674,20 @@ export default function App() {
           invoke('copy_text', { text: enter.text }).catch(console.error)
           break
         case 'open-url': {
-          // `{clipboard}` / `{date}` / `{time}` expand here, at Enter, never while the
-          // row is drawn: drawing must not read the clipboard (DECISIONS 2026-09-16).
-          const url =
-            placeholdersIn(enter.url).size > 0
-              ? expandPlaceholders(enter.url, {
-                  clipboard: clips[0]?.content ?? null,
-                  now: new Date(),
-                })
-              : enter.url
-          invoke('open_url', { url }).catch(console.error)
+          linkAtEnter(enter.url, async () => {
+            const current = await invoke<Clip[]>('get_clips', {
+              currentOnly: true,
+            })
+            return current[0]?.content ?? null
+          })
+            .then((url) => {
+              if (url === null) {
+                setToast('No shareable clipboard text')
+                return
+              }
+              return invoke('open_url', { url })
+            })
+            .catch(console.error)
           break
         }
         case 'script-action': {
@@ -677,6 +709,10 @@ export default function App() {
           setPanelMode(enter.panel)
           setRaw('')
           setSelected(0)
+          break
+        case 'configure':
+          invoke('open_settings', { tab: enter.page }).catch(console.error)
+          invoke('hide_panel').catch(console.error)
           break
         case 'awake-arm':
           // The grammar's defaults: screen sleeps, no drives, 20% floor —
@@ -760,7 +796,7 @@ export default function App() {
         }
       }
     },
-    [parsed, scriptItems, refetchClips, draft, raw, clips],
+    [parsed, scriptItems, refetchClips, draft, raw],
   )
 
   const onKeyDown = useCallback(
@@ -868,6 +904,7 @@ export default function App() {
 
       if (e.key === 'Enter') {
         e.preventDefault()
+        timer.enter()
         if (parsed.mode === 'ask') {
           const prompt = parsed.prompt.trim()
           if (!prompt || askBusy) return
@@ -943,6 +980,15 @@ export default function App() {
     )
   }
 
+  if (panelMode === SCRATCHPAD_PANEL) {
+    // No breadcrumb row: the pad tabs are the header.
+    return (
+      <div className="panel panel-mode">
+        <ScratchpadPanelContainer />
+      </div>
+    )
+  }
+
   if (panelMode) {
     return (
       <div className="panel panel-mode">
@@ -969,7 +1015,7 @@ export default function App() {
       value={raw}
       inputRef={inputRef}
       onChange={(e) => {
-        markInput()
+        timer.input()
         setRaw(e.target.value)
         setSelected(0)
       }}

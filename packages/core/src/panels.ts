@@ -30,6 +30,12 @@ export const PANEL_INFO: PanelInfo[] = [
   { id: 'audio', title: 'Audio', hint: 'volume & devices ▸' },
   { id: 'clipboard', title: 'Clipboard', hint: 'history & search ▸' },
   {
+    id: 'scratchpad',
+    title: 'Scratchpad',
+    hint: 'markdown pads ▸',
+    aliases: ['scratch', 'notes', 'pad', 'markdown'],
+  },
+  {
     id: 'screenshots',
     title: 'Screenshots',
     hint: 'latest captures ▸',

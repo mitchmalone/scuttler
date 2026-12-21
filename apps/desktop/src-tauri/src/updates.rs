@@ -8,7 +8,10 @@
 //! package manager doing what it already does on `brew outdated` — no
 //! request scuttler makes on its own behalf (DECISIONS 2026-09-04) — with one
 //! exception since 2026-09-16: the `scuttler` source (selfupdate.rs) reads the
-//! public GitHub Releases feed, sending nothing about the user.
+//! public GitHub Releases feed, sending nothing about the user. And one more
+//! since 2026-12-03: the App Store row asks Apple's lookup which installed
+//! apps have an available successor (superseded.rs), sending only known
+//! successor ids once a day from the App Store worker.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Read};
@@ -21,6 +24,8 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+
+use crate::superseded::{self, Action, Superseded};
 
 /// Each source is re-checked on its own interval: `CHEAP` for a check that
 /// finishes in well under a second, `SLOW` (the ceiling) for one that costs
@@ -36,6 +41,20 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(60);
 /// saying so, rather than holding the queue (the twenty-minute sudo of
 /// 2026-11-06, JOURNAL).
 const UPGRADE_STALL: Duration = Duration::from_secs(15 * 60);
+/// A root (App Store) upgrade prints one "Downloading" line and nothing more
+/// until the app is in: Final Cut Pro is gigabytes. `sudo -n` cannot sit at
+/// a prompt, which is what the shorter stall guards against, so it gets
+/// hours, not minutes.
+const ROOT_UPGRADE_STALL: Duration = Duration::from_secs(3 * 60 * 60);
+
+/// How long `source`'s upgrade may stay silent before it counts as stalled.
+fn stall_for(source: &str) -> Duration {
+    if is_root(source) || source == superseded::SOURCE_ID {
+        ROOT_UPGRADE_STALL
+    } else {
+        UPGRADE_STALL
+    }
+}
 /// Cancel sends TERM to the child's process group, then KILL to whatever is
 /// still there after this: sudo inside PAM ignores TERM.
 const KILL_GRACE: Duration = Duration::from_secs(5);
@@ -122,6 +141,9 @@ pub struct UpgradeJob {
     pub source: String,
     pub item: Option<String>,
     pub command: String,
+    /// Original approval, retained through the queue for native verification.
+    #[serde(skip)]
+    replacement: Option<Superseded>,
 }
 
 /// An upgrade running (or finished) inside the app rather than a terminal —
@@ -173,6 +195,34 @@ pub struct UpdateSource {
     /// so the panel and the card ask for the fix above the packages.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub broken: Vec<crate::brewlinks::BrokenFormula>,
+    /// Homebrew only: renamed formulae `brew outdated` refuses to look past
+    /// until each is migrated (`brew migrate <from>`). Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub migrations: Vec<Migration>,
+    /// App Store only: installed apps a newer app has replaced
+    /// (superseded.rs). Rows of their own, one action each; never counted
+    /// with `items` and never part of "upgrade everything". Absent when none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub superseded: Vec<Superseded>,
+    /// App Store only: why the look for superseded apps came up short (the
+    /// App Store lookup failed, `mas list` did); the rows found without it
+    /// still show. Absent while healthy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub superseded_error: Option<String>,
+    /// App Store only: whether the sudoers rule also allows replacing an app
+    /// (`install`, `get`, `uninstall`). A rule written before 2026-12-03
+    /// upgrades and no more: `admin` stays `Ready`, this is `NeedsRule`, and
+    /// a superseded row offers the admin dialog once more to widen it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub replace_admin: Option<AdminAccess>,
+}
+
+/// A formula Homebrew renamed and wants migrated before it will check
+/// anything — mirrored by `Migration` in the updates plugin's model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Migration {
+    pub from: String,
+    pub to: String,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -191,6 +241,11 @@ pub struct UpdateItem {
 }
 
 static REPORT: Mutex<Option<UpdatesReport>> = Mutex::new(None);
+/// Odd generations are active. A disable/re-enable invalidates every older scan.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn active(generation: u64) -> bool {
+    generation % 2 == 1 && GENERATION.load(Ordering::SeqCst) == generation
+}
 static REFRESHING: AtomicBool = AtomicBool::new(false);
 
 /// The panel-owned upgrade runner: one child at a time, a queue behind it,
@@ -343,6 +398,9 @@ impl Runner {
 /// run or any row is due. Never blocks — the bar's 1 Hz snapshot always
 /// reads the cache.
 pub fn report() -> UpdatesReport {
+    if !active(GENERATION.load(Ordering::SeqCst)) {
+        return UpdatesReport::default();
+    }
     if report_due(REPORT.lock().unwrap().as_ref(), now_secs()) {
         kick(false);
     }
@@ -426,7 +484,8 @@ pub fn upgrade(source: &str, item: Option<&str>) -> Result<(), String> {
         );
     }
     if !ready.is_empty() {
-        request_approval(ready);
+        let reason = approval_reason(&ready);
+        request_approval(ready, reason);
     }
     Ok(())
 }
@@ -438,6 +497,24 @@ fn split_root(jobs: Vec<UpgradeJob>) -> (Vec<UpgradeJob>, Vec<UpgradeJob>) {
 
 fn is_root(source: &str) -> bool {
     SOURCES.iter().any(|def| def.id == source && def.root)
+}
+
+/// Re-read every root source's access into the cached report: the rule or
+/// the copy it names just changed, and the rows should say so before the
+/// next check.
+fn recheck_admin() {
+    if let Some(report) = REPORT.lock().unwrap().as_mut() {
+        for source in &mut report.sources {
+            if let Some(def) = SOURCES.iter().find(|d| d.id == source.id && d.root) {
+                source.admin =
+                    Some(root_path(def).map_or(AdminAccess::NeedsRule, |p| admin_access(&p)));
+                if def.id == MAS {
+                    source.replace_admin =
+                        Some(replace_access(Path::new(crate::sudoers::MAS_COPY)));
+                }
+            }
+        }
+    }
 }
 
 /// The cached row's `admin`; None for a source that is not root or not in
@@ -456,11 +533,20 @@ fn admin_access_of(source: &str) -> Option<AdminAccess> {
 /// Put the approval sheet up for `jobs` (all root, all ruled) on its own
 /// thread; yes queues them as `root_command`s, no leaves a `Declined` for
 /// the panel. One sheet at a time: a click while one is up is ignored.
-fn request_approval(jobs: Vec<UpgradeJob>) {
+/// `reason` is the sheet's line, in Apple's template ("scuttler is trying
+/// to …"). A superseded job's command is already spelled with `sudo -n`
+/// (`superseded::switch_command`) and is queued as it is; the sheet names
+/// the App Store as its source.
+fn request_approval(jobs: Vec<UpgradeJob>, reason: String) {
     let mut sources: Vec<String> = Vec::new();
     for job in &jobs {
-        if !sources.contains(&job.source) {
-            sources.push(job.source.clone());
+        let source = if job.source == superseded::SOURCE_ID {
+            MAS
+        } else {
+            job.source.as_str()
+        };
+        if !sources.iter().any(|s| s == source) {
+            sources.push(source.to_owned());
         }
     }
     {
@@ -476,7 +562,6 @@ fn request_approval(jobs: Vec<UpgradeJob>) {
             at: now_secs(),
         });
     }
-    let reason = approval_reason(&jobs);
     crate::logbook::breadcrumb("updates", &format!("approval sheet up: {reason}"));
     std::thread::spawn(move || match crate::localauth::approve(&reason) {
         Ok(()) => {
@@ -484,9 +569,21 @@ fn request_approval(jobs: Vec<UpgradeJob>) {
             let jobs: Vec<UpgradeJob> = jobs
                 .into_iter()
                 .filter_map(|mut job| {
+                    if job.source == superseded::SOURCE_ID {
+                        return Some(job);
+                    }
                     let def = SOURCES.iter().find(|def| def.id == job.source)?;
                     let path = root_path(def)?;
-                    job.command = root_command(&job.command, def.binary, &path);
+                    match root_command(&job.command, def.binary, &path) {
+                        Some(command) => job.command = command,
+                        None => {
+                            crate::logbook::breadcrumb(
+                                "updates",
+                                &format!("refused root job: {}", job.command),
+                            );
+                            return None;
+                        }
+                    }
                     Some(job)
                 })
                 .collect();
@@ -510,8 +607,8 @@ fn request_approval(jobs: Vec<UpgradeJob>) {
     });
 }
 
-/// The sheet's line, in Apple's template ("scuttler is trying to …"): the
-/// one package by name, else the source's apps.
+/// The sheet's line for an upgrade: the one package by name, else the
+/// source's apps.
 fn approval_reason(jobs: &[UpgradeJob]) -> String {
     match jobs {
         [job] if job.item.is_some() => format!("upgrade {}", job.item.as_deref().unwrap_or("")),
@@ -546,22 +643,36 @@ fn root_path(def: &SourceDef) -> Option<PathBuf> {
 /// binary runs as `/usr/bin/sudo -n <path> …`: the string the sudoers rule
 /// names, matched byte for byte. Segments that are not the binary are left
 /// alone.
-fn root_command(command: &str, binary: &str, path: &Path) -> String {
+///
+/// The rule allows `mas upgrade *`, so whatever follows `upgrade` runs as
+/// root: a binary segment is rewritten only when it is the bare binary or
+/// `upgrade` followed by App Store ids (`is_mas_id`). Anything else (a flag,
+/// a quoted word, a shell metacharacter) refuses the whole command: `None`.
+fn root_command(command: &str, binary: &str, path: &Path) -> Option<String> {
     let prefix = format!("{binary} ");
     command
         .split(" && ")
         .map(str::trim)
         .map(|seg| {
             if seg == binary {
-                format!("/usr/bin/sudo -n {}", path.display())
+                Some(format!("/usr/bin/sudo -n {}", path.display()))
             } else if let Some(rest) = seg.strip_prefix(&prefix) {
-                format!("/usr/bin/sudo -n {} {rest}", path.display())
+                let mut args = rest.split(' ');
+                let ok = args.next() == Some("upgrade") && args.all(is_mas_id);
+                ok.then(|| format!("/usr/bin/sudo -n {} {rest}", path.display()))
             } else {
-                seg.to_owned()
+                Some(seg.to_owned())
             }
         })
-        .collect::<Vec<_>>()
-        .join(" && ")
+        .collect::<Option<Vec<_>>>()
+        .map(|segs| segs.join(" && "))
+}
+
+/// An App Store id as mas prints and takes it: ASCII digits, nothing else
+/// (so never a flag). Checked where the id enters (`parse_mas`) and again
+/// where it reaches root (`root_command`).
+fn is_mas_id(id: &str) -> bool {
+    !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit())
 }
 
 /// Does the installed sudoers rule name the path this source runs, and is
@@ -570,16 +681,43 @@ fn root_command(command: &str, binary: &str, path: &Path) -> String {
 /// password-gated `ALL` too. A rule naming any other path (the pre-2026-11-08
 /// Homebrew one) is not access: the row asks for admin again, which rewrites
 /// it.
+///
+/// The path must also hold a real binary: a copy made before 0.9 is mas 7's
+/// zsh wrapper, which exits 127 under sudo's reset environment, so App Store
+/// upgrades failed while the row said ready (2026-11-28). A script means the
+/// rule is offered again; writing it copies the real binary.
 fn admin_access(bin: &Path) -> AdminAccess {
-    let ruled = bin.is_file()
-        && std::fs::read_to_string("/etc/sudoers.d/scuttler")
-            .map(|rule| rule_names(&rule, bin))
-            .unwrap_or(false);
-    if ruled {
+    let rule = std::fs::read_to_string("/etc/sudoers.d/scuttler").ok();
+    access_from(bin, rule.as_deref())
+}
+
+/// `admin_access` over an already-read rule file: testable without root.
+fn access_from(bin: &Path, rule: Option<&str>) -> AdminAccess {
+    let ruled = bin.is_file() && rule.is_some_and(|r| rule_names(r, bin));
+    let real = ruled && !file_head(bin).is_some_and(|head| is_script(&head));
+    if real {
         AdminAccess::Ready
     } else {
         AdminAccess::NeedsRule
     }
+}
+
+/// The first bytes of a file: enough to tell a script from a binary without
+/// reading a multi-megabyte executable.
+fn file_head(path: &Path) -> Option<Vec<u8>> {
+    use std::io::Read;
+    let mut head = Vec::with_capacity(2);
+    std::fs::File::open(path)
+        .ok()?
+        .take(2)
+        .read_to_end(&mut head)
+        .ok()?;
+    Some(head)
+}
+
+/// A file that starts `#!` is a script, not the binary the rule means.
+fn is_script(head: &[u8]) -> bool {
+    head.starts_with(b"#!")
 }
 
 /// A non-comment line of `sudoers` grants `<bin> upgrade`.
@@ -590,6 +728,39 @@ fn rule_names(sudoers: &str, bin: &Path) -> bool {
         .map(str::trim)
         .filter(|line| !line.starts_with('#'))
         .any(|line| line.contains(&needle))
+}
+
+/// Whether the installed rule also lets the panel replace a superseded app:
+/// everything `admin_access` asks, plus `install`, `get` and `uninstall` of
+/// one App Store id at the same path. A rule from before 2026-12-03 names
+/// `upgrade` only, so it reads `NeedsRule` here while upgrades stay `Ready`.
+fn replace_access(bin: &Path) -> AdminAccess {
+    let rule = std::fs::read_to_string("/etc/sudoers.d/scuttler").ok();
+    replace_access_from(bin, rule.as_deref())
+}
+
+/// `replace_access` over an already-read rule file.
+fn replace_access_from(bin: &Path, rule: Option<&str>) -> AdminAccess {
+    let widened = access_from(bin, rule) == AdminAccess::Ready
+        && rule.is_some_and(|r| rule_allows_replace(r, bin));
+    if widened {
+        AdminAccess::Ready
+    } else {
+        AdminAccess::NeedsRule
+    }
+}
+
+/// A non-comment line of `sudoers` grants each of `<bin> install <id>`,
+/// `<bin> get <id>` and `<bin> uninstall <id>`, the id spelled as digits.
+fn rule_allows_replace(sudoers: &str, bin: &Path) -> bool {
+    ["install", "get", "uninstall"].iter().all(|verb| {
+        let needle = format!("{} {verb} [0-9]", bin.display());
+        sudoers
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.starts_with('#'))
+            .any(|line| line.contains(&needle))
+    })
 }
 
 /// The jobs an `upgrade` request expands to.
@@ -604,14 +775,23 @@ fn jobs_for(source: &str, item: Option<&str>) -> Result<Vec<UpgradeJob>, String>
         return Ok(jobs);
     }
     if item.is_none() {
-        if let Some(src) = dismissal_aware(source) {
-            // Some of this manager's packages are dismissed, and its bare
-            // command would upgrade them too — so one job per pending
-            // package instead (none when every outdated package is dismissed).
+        // Some of this manager's packages are dismissed, and its bare command
+        // would upgrade them too — so one job per pending package instead
+        // (none when every outdated package is dismissed). A root source
+        // (App Store) is always one job per app: each app that lands drops
+        // the count at once, one slow download does not hold the rest's
+        // result, and the one approval sheet still covers them all.
+        let per_item = if is_root(source) {
+            effective().and_then(|r| r.sources.into_iter().find(|s| s.id == source))
+        } else {
+            dismissal_aware(source)
+        };
+        if let Some(src) = per_item {
             return Ok(src
                 .items
                 .iter()
                 .map(|i| UpgradeJob {
+                    replacement: None,
                     source: source.to_owned(),
                     item: Some(i.name.clone()),
                     command: i.upgrade_command.clone(),
@@ -630,6 +810,7 @@ fn jobs_for(source: &str, item: Option<&str>) -> Result<Vec<UpgradeJob>, String>
         None => format!("unknown update source: {source}"),
     })?;
     Ok(vec![UpgradeJob {
+        replacement: None,
         source: source.to_owned(),
         item: item
             .filter(|_| source != crate::selfupdate::SOURCE_ID)
@@ -688,14 +869,30 @@ fn pump(runner: &mut Runner) {
     runner.last_output = now_secs();
     let pid = child.id();
     std::thread::spawn(move || watchdog(pid, started_at));
-    let out_h = tail_lines(child.stdout.take());
-    let err_h = tail_lines(child.stderr.take());
+    let out_h = tail_lines(child.stdout.take(), job.source.clone());
+    let err_h = tail_lines(child.stderr.take(), job.source.clone());
     std::thread::spawn(move || {
-        let status = child.wait();
+        let mut code = child.wait().ok().and_then(|status| status.code());
         let _ = out_h.join();
         let _ = err_h.join();
+        if let Some(entry) = &job.replacement {
+            if let Some((_, pid)) = RUNNER.lock().unwrap().current.as_mut() {
+                *pid = None;
+            }
+            if code == Some(0) {
+                code = match remove_confirmed(entry) {
+                    Ok(exit) => exit,
+                    Err(why) => {
+                        RUNNER.lock().unwrap().push_tail(why);
+                        Some(1)
+                    }
+                };
+            }
+        }
         let mut runner = RUNNER.lock().unwrap();
-        runner.finish(status.ok().and_then(|s| s.code()));
+        runner.finish(code);
+        let landed = (code == Some(0)).then(|| job.item.clone()).flatten();
+        let replaced = job.source == superseded::SOURCE_ID;
         // One dangling link fails every brew job the same way: stop at the
         // first, so the panel reports one cause instead of one per package.
         let broken_links = runner
@@ -715,8 +912,16 @@ fn pump(runner: &mut Runner) {
         if broken_links {
             set_broken(brew_broken());
         }
+        match landed {
+            // The old app is gone: its row goes now, the check confirms it.
+            Some(key) if replaced => drop_superseded(&key),
+            Some(name) => drop_item(&job.source, &name),
+            None => {}
+        }
         if drained {
             kick(true);
+        } else {
+            recheck_source(if replaced { MAS } else { &job.source });
         }
     });
 }
@@ -807,6 +1012,11 @@ pub fn cancel_upgrade() {
     let dropped = runner.queue.len() as u32;
     runner.queue.clear();
     runner.batch.total = runner.batch.total.saturating_sub(dropped);
+    if let Some((run, None)) = runner.current.as_mut() {
+        if run.source == superseded::SOURCE_ID && run.finished_at == 0 {
+            run.cancelled = true;
+        }
+    }
     if let Some((run, Some(pid))) = runner.current.as_mut() {
         run.cancelled = true;
         let pid = *pid;
@@ -841,15 +1051,18 @@ fn watchdog(pid: u32, started_at: u64) {
     loop {
         std::thread::sleep(Duration::from_secs(30));
         let mut runner = RUNNER.lock().unwrap();
-        let same =
-            matches!(runner.current.as_ref(), Some((run, _)) if run.started_at == started_at);
-        if !same || !run_live(&runner, pid) {
+        let source = match runner.current.as_ref() {
+            Some((run, _)) if run.started_at == started_at => run.source.clone(),
+            _ => return,
+        };
+        if !run_live(&runner, pid) {
             return;
         }
-        if stalled(runner.last_output, now_secs()) {
+        let limit = stall_for(&source);
+        if stalled(runner.last_output, now_secs(), limit) {
             runner.push_tail(format!(
                 "no output for {} min: killed",
-                UPGRADE_STALL.as_secs() / 60
+                limit.as_secs() / 60
             ));
             crate::logbook::breadcrumb("updates", "upgrade stalled: killed");
             kill_group(pid, "-KILL");
@@ -858,8 +1071,8 @@ fn watchdog(pid: u32, started_at: u64) {
     }
 }
 
-fn stalled(last_output: u64, now: u64) -> bool {
-    now.saturating_sub(last_output) >= UPGRADE_STALL.as_secs()
+fn stalled(last_output: u64, now: u64, limit: Duration) -> bool {
+    now.saturating_sub(last_output) >= limit.as_secs()
 }
 
 /// The shim dir (`SUDO_SHIM`) ahead of `path`. Written under the state dir
@@ -891,7 +1104,13 @@ fn write_sudo_shim(dir: &Path) -> std::io::Result<()> {
 
 /// Pipe → the run's tail, line by line as they arrive (so the panel sees
 /// progress, not a dump at the end). Both streams feed the same tail.
-fn tail_lines<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<()> {
+/// A package the line says just finished (Homebrew's bottle and cask lines)
+/// leaves the cached report at once, so the bar counts down during a
+/// one-command `brew upgrade` rather than at its end.
+fn tail_lines<R: Read + Send + 'static>(
+    pipe: Option<R>,
+    source: String,
+) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let Some(pipe) = pipe else { return };
         for line in std::io::BufReader::new(pipe).lines().map_while(Result::ok) {
@@ -899,9 +1118,66 @@ fn tail_lines<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHan
             if line.is_empty() {
                 continue;
             }
+            let done = (source == BREW)
+                .then(|| brew_upgraded(&line))
+                .flatten()
+                .map(str::to_owned);
             RUNNER.lock().unwrap().push_tail(line);
+            if let Some(name) = done {
+                drop_item(&source, &name);
+            }
         }
     })
+}
+
+/// The formula or cask a Homebrew output line reports as installed: the
+/// beer-mug line (U+1F37A) then `/opt/homebrew/Cellar/<name>/<version>: 12
+/// files, 3MB`, or then `<name> was successfully upgraded!`.
+fn brew_upgraded(line: &str) -> Option<&str> {
+    let rest = line.trim_start().strip_prefix('\u{1f37a}')?.trim_start();
+    if let Some(name) = rest.strip_suffix(" was successfully upgraded!") {
+        return Some(name.trim()).filter(|n| !n.is_empty() && !n.contains(' '));
+    }
+    let (_, after) = rest.split_once("/Cellar/")?;
+    after.split('/').next().filter(|n| !n.is_empty())
+}
+
+/// Take one package out of `source`'s cached row: it was just upgraded. A
+/// tap-qualified name (`user/tap/name`) matches its last part.
+fn drop_item(source: &str, name: &str) {
+    if let Some(report) = REPORT.lock().unwrap().as_mut() {
+        if let Some(row) = report.sources.iter_mut().find(|s| s.id == source) {
+            row.items
+                .retain(|i| i.name != name && i.name.rsplit('/').next() != Some(name));
+        }
+    }
+}
+
+/// Check one source again on its own thread and put its fresh row in the
+/// cached report: after each job, so the bar follows the batch instead of
+/// waiting for it to drain.
+fn recheck_source(id: &str) {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    if !active(generation) {
+        return;
+    }
+    let Some(def) = SOURCES.iter().find(|d| d.id == id) else {
+        return;
+    };
+    let Some(bin) = locate(def.binary) else {
+        return;
+    };
+    std::thread::spawn(move || {
+        let fresh = check_source(def, &bin, generation);
+        if let Some(report) = REPORT.lock().unwrap().as_mut() {
+            if !active(generation) {
+                return;
+            }
+            if let Some(row) = report.sources.iter_mut().find(|s| s.id == fresh.id) {
+                *row = fresh;
+            }
+        }
+    });
 }
 
 /// Force a refresh now; a no-op while one is already in flight (`r` in the
@@ -915,9 +1191,16 @@ pub fn refresh() {
 /// short fuse (brew takes a minute or two; a long cask install, longer)
 /// instead of leaving the old count in the bar until the next interval.
 pub fn refresh_after_upgrade() {
-    std::thread::spawn(|| {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    if !active(generation) {
+        return;
+    }
+    std::thread::spawn(move || {
         for secs in [90, 300, 900] {
             std::thread::sleep(Duration::from_secs(secs));
+            if !active(generation) {
+                return;
+            }
             kick(true);
         }
     });
@@ -972,26 +1255,46 @@ pub fn item_command(source: &str, item: &str) -> Option<String> {
         .map(|i| i.upgrade_command.clone())
 }
 
-/// Kick the first scan at launch (lib.rs setup) so the cache is warm by the
-/// time anything reads it.
-pub fn start() {
-    kick(true);
+/// Called at boot and on configuration changes. Serialize with publication.
+pub fn configure(enabled: bool) {
+    let mut report = REPORT.lock().unwrap();
+    if (GENERATION.load(Ordering::SeqCst) % 2 == 1) == enabled {
+        return;
+    }
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    *report = None;
+    drop(report);
+    if enabled {
+        kick(true);
+    } else {
+        TRASH_ERRORS.lock().unwrap().clear();
+        *DISMISSALS.lock().unwrap() = None;
+        *BREW_PREFIX.lock().unwrap() = None;
+    }
 }
 
 /// Refresh in the background: every present source when `force`, else only
 /// the rows that are due (or new). No-op while a refresh is in flight.
 fn kick(force: bool) {
-    if REFRESHING.swap(true, Ordering::SeqCst) {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    if !active(generation) || REFRESHING.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || {
         let prev = REPORT.lock().unwrap().clone();
-        let report = scan(prev.as_ref(), force);
+        let report = scan(prev.as_ref(), force, generation);
         if force || moved(prev.as_ref(), &report) {
             crate::logbook::breadcrumb("updates", &summary(&report));
         }
-        *REPORT.lock().unwrap() = Some(report);
+        let mut slot = REPORT.lock().unwrap();
+        if active(generation) {
+            *slot = Some(report);
+        }
         REFRESHING.store(false, Ordering::SeqCst);
+        drop(slot);
+        if !active(generation) {
+            kick(true);
+        }
     });
 }
 
@@ -1283,7 +1586,7 @@ const SOURCES: &[SourceDef] = &[
 
 /// A report row: kept from the last report, or being checked on its thread.
 enum Row {
-    Kept(UpdateSource),
+    Kept(Box<UpdateSource>),
     Checking(std::thread::JoinHandle<UpdateSource>),
 }
 
@@ -1291,7 +1594,7 @@ enum Row {
 /// previous report) runs on its own thread, in parallel; the rest keep their
 /// last row. The report is assembled once every check has finished (or timed
 /// out), in table order.
-fn scan(prev: Option<&UpdatesReport>, force: bool) -> UpdatesReport {
+fn scan(prev: Option<&UpdatesReport>, force: bool, generation: u64) -> UpdatesReport {
     let now = now_secs();
     let keep = |id: &str| {
         prev.and_then(|r| r.sources.iter().find(|s| s.id == id))
@@ -1300,20 +1603,23 @@ fn scan(prev: Option<&UpdatesReport>, force: bool) -> UpdatesReport {
     };
     let rows: Vec<Row> = SOURCES
         .iter()
+        .take_while(|_| active(generation))
         .filter_map(|def| locate(def.binary).map(|bin| (def, bin)))
         .map(|(def, bin)| match keep(def.id) {
-            Some(row) => Row::Kept(row),
-            None => Row::Checking(std::thread::spawn(move || check_source(def, &bin))),
+            Some(row) => Row::Kept(Box::new(row)),
+            None => Row::Checking(std::thread::spawn(move || {
+                check_source(def, &bin, generation)
+            })),
         })
         .collect();
     let mut sources: Vec<UpdateSource> = Vec::new();
     // scuttler itself first (selfupdate.rs); absent from dev/unsigned builds
     // and when `config.updates.checkSelf` is off — off means no request.
-    if crate::selfupdate::eligible() {
+    if active(generation) && crate::selfupdate::eligible() {
         sources.push(keep(crate::selfupdate::SOURCE_ID).unwrap_or_else(crate::selfupdate::check));
     }
     sources.extend(rows.into_iter().filter_map(|row| match row {
-        Row::Kept(source) => Some(source),
+        Row::Kept(source) => Some(*source),
         Row::Checking(handle) => handle.join().ok(),
     }));
     UpdatesReport {
@@ -1327,16 +1633,31 @@ fn scan(prev: Option<&UpdatesReport>, force: bool) -> UpdatesReport {
 /// pnpm exits non-zero when packages are outdated — that's not an error, so
 /// the parser is tried on stdout regardless of exit status; a parse failure
 /// (or a timeout) is what makes a source `error`.
-fn check_source(def: &'static SourceDef, bin: &Path) -> UpdateSource {
-    let (items, error) = match run_check(bin, def.args, CHECK_TIMEOUT) {
+fn check_source(def: &'static SourceDef, bin: &Path, generation: u64) -> UpdateSource {
+    if !active(generation) {
+        return UpdateSource::default();
+    }
+    let mut migrations = Vec::new();
+    let (items, error) = match run_check_with_status(bin, def.args, def.id == "pnpm", CHECK_TIMEOUT)
+    {
         Err(e) => (Vec::new(), Some(e)),
-        Ok((stdout, stderr)) => match (def.parser)(&stdout) {
-            Ok(items) => (items, None),
-            Err(parse_err) => (
-                Vec::new(),
-                Some(last_nonempty_line(&stderr).unwrap_or(parse_err)),
-            ),
-        },
+        Ok((stdout, stderr)) => {
+            if def.id == BREW {
+                migrations = parse_migrations(&stderr);
+            }
+            match (def.parser)(&stdout) {
+                Ok(items) => (items, None),
+                Err(parse_err) => (Vec::new(), Some(error_line(&stderr).unwrap_or(parse_err))),
+            }
+        }
+    };
+    if !active(generation) {
+        return UpdateSource::default();
+    }
+    let (superseded, superseded_error) = if def.id == MAS {
+        check_superseded(bin, generation)
+    } else {
+        (Vec::new(), None)
     };
     UpdateSource {
         id: def.id.into(),
@@ -1354,7 +1675,358 @@ fn check_source(def: &'static SourceDef, bin: &Path) -> UpdateSource {
         } else {
             Vec::new()
         },
+        migrations,
+        superseded,
+        superseded_error,
+        replace_admin: (def.id == MAS).then(|| replace_access(Path::new(crate::sudoers::MAS_COPY))),
     }
+}
+
+// ---- superseded App Store apps (superseded.rs) ------------------------------
+
+/// The App Store source id: the one source that carries superseded apps.
+const MAS: &str = "mas";
+/// Serialize the single catalog request across a scan and a post-upgrade check.
+static LOOKUP: Mutex<()> = Mutex::new(());
+/// A move to the Trash is in flight.
+static TRASHING: AtomicBool = AtomicBool::new(false);
+/// Why a row's move to the Trash failed, by key, until its next try: kept
+/// apart from the report because every check rebuilds the rows.
+static TRASH_ERRORS: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
+
+fn store_cache_path() -> PathBuf {
+    crate::config::state_dir().join("appstore-lookup.json")
+}
+
+/// Resolve the catalog on the App Store worker before publishing the row.
+/// The lookup can no longer finish early and patch an older report.
+fn check_superseded(bin: &Path, generation: u64) -> (Vec<Superseded>, Option<String>) {
+    let installed = match run_check(bin, &["list", "--json"], CHECK_TIMEOUT) {
+        Ok((stdout, _)) => superseded::parse_mas_list(&stdout),
+        Err(e) => return (Vec::new(), Some(format!("mas list: {e}"))),
+    };
+    if !active(generation) {
+        return (vec![], None);
+    }
+    let betas = superseded::beta_xcodes(Path::new("/Applications"));
+    let mut cache = superseded::StoreCache::default();
+    if !cfg!(test) && !superseded::candidates(&installed).is_empty() {
+        let _guard = LOOKUP.lock().unwrap();
+        if !active(generation) {
+            return (vec![], None);
+        }
+        cache = superseded::load_cache(&store_cache_path());
+        let requests =
+            superseded::lookup_pass(&installed, &mut cache, now_secs(), &superseded::fetch);
+        if requests > 0 && active(generation) {
+            if let Err(e) = superseded::save_cache(&store_cache_path(), &cache) {
+                crate::logbook::breadcrumb("updates", &format!("could not save the lookup: {e}"));
+            }
+        }
+    }
+    let mut found = superseded::detect(&installed, &cache, &betas);
+    let error = cache
+        .error
+        .map(|why| format!("App Store lookup failed: {why}"));
+    found.retain(|s| s.path.as_deref().is_none_or(|p| Path::new(p).exists()));
+    let errors = TRASH_ERRORS.lock().unwrap();
+    for entry in &mut found {
+        entry.running = is_running(entry);
+        entry.error = errors.get(&entry.key).cloned();
+    }
+    (found, error)
+}
+
+fn is_running(entry: &Superseded) -> bool {
+    entry
+        .path
+        .as_deref()
+        .is_some_and(|path| crate::app_bundles::is_running(entry.bundle_id.as_deref(), path))
+}
+
+/// One superseded row of the cached report.
+fn superseded_entry(key: &str) -> Option<Superseded> {
+    REPORT
+        .lock()
+        .unwrap()
+        .as_ref()?
+        .sources
+        .iter()
+        .find(|s| s.id == MAS)?
+        .superseded
+        .iter()
+        .find(|s| s.key == key)
+        .cloned()
+}
+
+fn set_superseded(key: &str, f: impl FnOnce(&mut Superseded)) {
+    if let Some(report) = REPORT.lock().unwrap().as_mut() {
+        if let Some(row) = report.sources.iter_mut().find(|s| s.id == MAS) {
+            if let Some(entry) = row.superseded.iter_mut().find(|s| s.key == key) {
+                f(entry);
+            }
+        }
+    }
+}
+
+/// Take one superseded row out of the cached report: it was just dealt with.
+fn drop_superseded(key: &str) {
+    if let Some(report) = REPORT.lock().unwrap().as_mut() {
+        if let Some(row) = report.sources.iter_mut().find(|s| s.id == MAS) {
+            row.superseded.retain(|s| s.key != key);
+        }
+    }
+}
+
+/// The cached App Store row's `replace_admin`.
+fn replace_access_of_report() -> Option<AdminAccess> {
+    REPORT
+        .lock()
+        .unwrap()
+        .as_ref()?
+        .sources
+        .iter()
+        .find(|s| s.id == MAS)?
+        .replace_admin
+}
+
+fn bundle_matches(app: &superseded::Installed) -> bool {
+    app.path
+        .as_deref()
+        .and_then(|path| superseded::read_bundle(Path::new(path)))
+        .is_some_and(|bundle| {
+            Some(&bundle.bundle_id) == app.bundle_id.as_ref() && bundle.version == app.version
+        })
+}
+
+/// Second stage of the approved job. Never put an unconditional uninstall in
+/// the shell command. Check both bundles after the queue and install wait.
+fn remove_confirmed(entry: &Superseded) -> Result<Option<i32>, String> {
+    let mas = crate::sudoers::MAS_COPY;
+    let (list, _) = run_check(Path::new(mas), &["list", "--json"], CHECK_TIMEOUT)?;
+    let installed = superseded::parse_mas_list(&list);
+    let mut runner = RUNNER.lock().unwrap();
+    let Some((run, pid)) = runner.current.as_mut().filter(|(run, _)| {
+        !run.cancelled
+            && run.source == superseded::SOURCE_ID
+            && run.item.as_ref() == Some(&entry.key)
+    }) else {
+        return Err("replacement cancelled".into());
+    };
+    let old = superseded::confirmed_old_id(entry, &installed, bundle_matches, |app| {
+        app.path
+            .as_deref()
+            .is_none_or(|path| crate::app_bundles::is_running(None, path))
+    })
+    .ok_or("apps changed or running, refresh before trying again")?;
+    let mut child = Command::new("/usr/bin/sudo")
+        .args(["-n", mas, "uninstall", &old.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("uninstall: {e}"))?;
+    let child_id = child.id();
+    *pid = Some(child_id);
+    let started_at = run.started_at;
+    runner.push_tail(format!("removing {} {}", entry.name, entry.old_version));
+    drop(runner);
+    std::thread::spawn(move || watchdog(child_id, started_at));
+    let out = tail_lines(child.stdout.take(), superseded::SOURCE_ID.into());
+    let err = tail_lines(child.stderr.take(), superseded::SOURCE_ID.into());
+    let status = child.wait().map_err(|e| format!("uninstall: {e}"))?;
+    let _ = out.join();
+    let _ = err.join();
+    Ok(status.code())
+}
+
+/// The sheet's line for a superseded row.
+fn supersede_reason(entry: &Superseded) -> String {
+    match entry.action {
+        Action::Switch => format!(
+            "replace {} {} with {} {}",
+            entry.name, entry.old_version, entry.new_name, entry.new_version
+        ),
+        _ => format!(
+            "remove {} {}, which {} {} replaces",
+            entry.name, entry.old_version, entry.new_name, entry.new_version
+        ),
+    }
+}
+
+/// The panel's `{"supersede":"<key>"}`: act on one superseded row of the
+/// last report. Never part of an upgrade, never more than the one row.
+///
+/// First the old app is looked for among the running apps, now, not as of
+/// the last check: if it is running the row says so and nothing else
+/// happens (the user quits it; scuttler never does). Then, for an App Store
+/// app, with the widened rule in place: the approval sheet, and on yes one
+/// job in the runner, `superseded::switch_command` (install the new id,
+/// look for it, only then uninstall the old one). Without the widened rule
+/// nothing runs; the row asks for admin (`admin_rule` with
+/// `Then::Supersede`). For a beta Xcode: a move to the Trash, no root and
+/// no sheet. Err for a key the last report does not hold.
+pub fn supersede(key: &str) -> Result<(), String> {
+    let entry = superseded_entry(key).ok_or_else(|| format!("unknown superseded app: {key}"))?;
+    TRASH_ERRORS.lock().unwrap().remove(key);
+    let running = is_running(&entry);
+    set_superseded(key, |e| {
+        e.running = running;
+        e.error = None;
+    });
+    if running {
+        crate::logbook::breadcrumb(
+            "updates",
+            &format!("{key} is running: nothing removed until it is quit"),
+        );
+        return Ok(());
+    }
+    if entry.action == Action::Trash {
+        trash_superseded(entry);
+        return Ok(());
+    }
+    if replace_access_of_report() != Some(AdminAccess::Ready) {
+        crate::logbook::breadcrumb(
+            "updates",
+            &format!(
+                "skipped {key}: the sudoers rule does not allow replacing apps (allow admin on the row)"
+            ),
+        );
+        return Ok(());
+    }
+    let command = superseded::switch_command(crate::sudoers::MAS_COPY, &entry)
+        .ok_or_else(|| format!("{key} has no App Store id the rule can name"))?;
+    // A new click retires the last refusal's line.
+    {
+        let mut approval = APPROVAL.lock().unwrap();
+        if matches!(approval.as_ref(), Some(a) if a.state == ApprovalState::Declined) {
+            *approval = None;
+        }
+    }
+    let reason = supersede_reason(&entry);
+    request_approval(
+        vec![UpgradeJob {
+            replacement: Some(entry.clone()),
+            source: superseded::SOURCE_ID.to_owned(),
+            item: Some(entry.key.clone()),
+            command,
+        }],
+        reason,
+    );
+    Ok(())
+}
+
+/// Move a superseded beta Xcode to the Trash on a worker thread. The bundle
+/// is read again first: only an `Xcode…beta….app` in /Applications that is
+/// still older than the App Store's Xcode goes. A failure stays on the row.
+fn trash_superseded(entry: Superseded) {
+    if TRASHING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let mut installed = locate("mas")
+            .and_then(|bin| run_check(&bin, &["list", "--json"], CHECK_TIMEOUT).ok())
+            .map(|(stdout, _)| superseded::parse_mas_list(&stdout))
+            .unwrap_or_default();
+        installed.retain(bundle_matches);
+        let betas: Vec<superseded::Bundle> = superseded::beta_xcodes(Path::new("/Applications"))
+            .into_iter()
+            .filter(|b| Some(b.path.as_str()) == entry.path.as_deref())
+            .collect();
+        let still = superseded::detect(&installed, &superseded::StoreCache::default(), &betas)
+            .into_iter()
+            .find(|s| {
+                s.action == Action::Trash && s.old_version == entry.old_version && !is_running(s)
+            })
+            .and_then(|s| s.path);
+        let result = match still {
+            Some(path) => crate::app_bundles::trash(&path).map(|()| path),
+            None => Err("it is no longer an older beta".to_string()),
+        };
+        match result {
+            Ok(path) => {
+                crate::logbook::breadcrumb("updates", &format!("moved {path} to the Trash"));
+                drop_superseded(&entry.key);
+                kick(true);
+            }
+            Err(why) => {
+                crate::logbook::breadcrumb(
+                    "updates",
+                    &format!("could not move {} to the Trash: {why}", entry.key),
+                );
+                let why = format!("could not move it to the Trash: {why}");
+                TRASH_ERRORS
+                    .lock()
+                    .unwrap()
+                    .insert(entry.key.clone(), why.clone());
+                set_superseded(&entry.key, |e| e.error = Some(why));
+            }
+        }
+        TRASHING.store(false, Ordering::SeqCst);
+    });
+}
+
+// ---- Homebrew's renamed formulae -------------------------------------------
+//
+// `brew outdated` exits 1 and checks nothing while a renamed formula is still
+// installed under its old name: "Error: cloudflare-wrangler was renamed to
+// wrangler and needs to be migrated by running: brew migrate
+// cloudflare-wrangler" (2026-11-28). The panel offers that command as a row.
+
+/// A Homebrew formula or cask name: letters, digits and `@._+-`.
+fn formula_name(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 100
+        && s.chars()
+            .all(|c| c.is_ascii_alphanumeric() || "@._+-".contains(c))
+}
+
+/// Every "X was renamed to Y and needs to be migrated" in brew's stderr.
+fn parse_migrations(stderr: &str) -> Vec<Migration> {
+    stderr
+        .lines()
+        .filter_map(|line| {
+            let rest = line.trim().strip_prefix("Error: ")?;
+            let (from, rest) = rest.split_once(" was renamed to ")?;
+            let (to, _) = rest.split_once(" and needs to be migrated")?;
+            (formula_name(from) && formula_name(to)).then(|| Migration {
+                from: from.to_owned(),
+                to: to.to_owned(),
+            })
+        })
+        .collect()
+}
+
+/// The panel's `{"migrate":"<from>"}`: `brew migrate <from>` as a Homebrew
+/// job (streamed, logged, then a fresh check), only for a name the last check
+/// reported. Refused while an upgrade runs.
+pub fn migrate(name: &str) -> Result<(), String> {
+    if !formula_name(name) {
+        return Err(format!("not a formula name: {name}"));
+    }
+    let asked = REPORT
+        .lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|r| r.sources.iter().find(|s| s.id == BREW))
+        .is_some_and(|s| s.migrations.iter().any(|m| m.from == name));
+    if !asked {
+        return Err(format!("Homebrew did not ask to migrate {name}"));
+    }
+    let mut runner = RUNNER.lock().unwrap();
+    if runner.running() {
+        return Err("an upgrade is running".to_string());
+    }
+    runner.enqueue(vec![UpgradeJob {
+        replacement: None,
+        source: BREW.to_owned(),
+        item: Some(name.to_owned()),
+        command: format!("brew migrate {name}"),
+    }]);
+    crate::logbook::breadcrumb("updates", &format!("queued brew migrate {name}"));
+    pump(&mut runner);
+    Ok(())
 }
 
 // ---- Homebrew's half-upgraded formulae (brewlinks.rs) --------------------
@@ -1446,7 +2118,11 @@ pub fn locate_mas() -> Option<PathBuf> {
 /// worker thread, the rule written or removed, the report refreshed. A
 /// refusal shows in the approval block like a declined sheet, with its own
 /// words; while the dialog is up the block says what it is waiting for.
-pub fn admin_rule(on: bool) -> Result<(), String> {
+/// `then` is what the click was for (an "allow" on an upgrade row, or on a
+/// superseded row whose rule predates 2026-12-03): once the rule is in, it
+/// is queued as if pressed again, so the click ends in the approval sheet
+/// and the run, not a row that merely changed its button.
+pub fn admin_rule(on: bool, then: Option<Then>) -> Result<(), String> {
     let base = crate::setup::remembered_base().ok_or("setup cli not bundled")?;
     let sources: Vec<String> = SOURCES
         .iter()
@@ -1475,6 +2151,18 @@ pub fn admin_rule(on: bool) -> Result<(), String> {
                     &format!("admin rule {}", if on { "installed" } else { "removed" }),
                 );
                 *approval = None;
+                drop(approval);
+                // The refresh `sudoers::set` kicked runs on its own thread;
+                // `upgrade` reads the cached row's access, so settle it now.
+                recheck_admin();
+                let after = match then.filter(|_| on) {
+                    Some(Then::Upgrade(source, item)) => upgrade(&source, item.as_deref()),
+                    Some(Then::Supersede(key)) => supersede(&key),
+                    None => Ok(()),
+                };
+                if let Err(why) = after {
+                    crate::logbook::breadcrumb("updates", &format!("after admin rule: {why}"));
+                }
             }
             Ok(out) => {
                 let why =
@@ -1499,6 +2187,15 @@ pub fn admin_rule(on: bool) -> Result<(), String> {
         }
     });
     Ok(())
+}
+
+/// What an "allow" click was for: run once the rule is written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Then {
+    /// A source, or one package of it.
+    Upgrade(String, Option<String>),
+    /// A superseded row, by key.
+    Supersede(String),
 }
 
 /// The approval block's words while the admin dialog is up (the sheet's
@@ -1585,53 +2282,95 @@ fn check_path(bin: &Path) -> std::ffi::OsString {
 
 // ---- running the check command ------------------------------------------
 
-/// Run a child to completion or `timeout`, capturing both streams regardless
-/// of exit status (unlike widgets::run — several of these tools exit
-/// non-zero on a normal "there are updates" result). Both pipes drain on
-/// their own threads so a chatty child can't wedge on a full pipe.
 fn run_check(bin: &Path, args: &[&str], timeout: Duration) -> Result<(String, String), String> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args);
-    for (k, v) in check_env(bin) {
-        cmd.env(k, v);
-    }
-    let mut child = cmd
+    run_check_with_status(bin, args, false, timeout)
+}
+
+/// pnpm alone returns 1 for outdated packages. Every other failure must be
+/// visible, even when stdout would parse as an empty list.
+fn run_check_with_status(
+    bin: &Path,
+    args: &[&str],
+    allow_outdated: bool,
+    timeout: Duration,
+) -> Result<(String, String), String> {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    let mut child = Command::new(bin)
+        .args(args)
+        .envs(check_env(bin))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("spawn failed: {e}"))?;
-    let out_h = drain(child.stdout.take());
-    let err_h = drain(child.stderr.take());
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
     let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = out_h.join();
-                let _ = err_h.join();
-                return Err(format!("timed out after {}s", timeout.as_secs()));
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| format!("wait failed: {e}"))? {
+            if out.is_finished() && err.is_finished() {
+                break status;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("wait failed: {e}")),
         }
+        let cancelled = GENERATION.load(Ordering::SeqCst) != generation;
+        if cancelled || started.elapsed() >= timeout {
+            kill_group(child.id(), "-KILL");
+            let _ = child.kill();
+            let _ = child.wait();
+            if cancelled {
+                return Err("updates disabled".into());
+            }
+            // A detached grandchild can retain a pipe. Never join after timeout.
+            return Err(format!("timed out after {}s", timeout.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let collect = |reader: std::thread::JoinHandle<Result<String, String>>| {
+        reader
+            .join()
+            .map_err(|_| "check reader failed".to_string())?
+    };
+    let stdout = collect(out)?;
+    let stderr = collect(err)?;
+    let outdated = allow_outdated && status.code() == Some(1) && !stdout.trim().is_empty();
+    if !(status.success() || outdated) {
+        return Err(error_line(&stderr).unwrap_or_else(|| format!("check failed: {status}")));
     }
-    Ok((
-        out_h.join().unwrap_or_default(),
-        err_h.join().unwrap_or_default(),
-    ))
+    Ok((stdout, stderr))
 }
 
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+fn drain<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> std::thread::JoinHandle<Result<String, String>> {
     std::thread::spawn(move || {
+        const MAX_BYTES: u64 = 16 * 1024 * 1024;
         let mut out = String::new();
-        if let Some(mut p) = pipe {
-            let _ = p.read_to_string(&mut out);
+        let mut pipe = pipe.ok_or("missing check output")?;
+        pipe.by_ref()
+            .take(MAX_BYTES + 1)
+            .read_to_string(&mut out)
+            .map_err(|e| e.to_string())?;
+        if out.len() as u64 > MAX_BYTES {
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            return Err("check output exceeded 16 MB".into());
         }
-        out
+        Ok(out)
     })
+}
+
+/// The line of a failed check's stderr that says what went wrong. Most tools
+/// end on it, so that is the last line. mise opens with it and ends on a hint
+/// (`mise ERROR Run with --verbose …`), and a tool behind a mise shim fails
+/// in mise's voice, so mise's first `ERROR` line wins when there is one.
+fn error_line(stderr: &str) -> Option<String> {
+    const MISE: &str = "mise ERROR ";
+    stderr
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(MISE))
+        .map(|l| l.trim().to_owned())
+        .filter(|l| !l.is_empty())
+        .or_else(|| last_nonempty_line(stderr))
 }
 
 fn last_nonempty_line(s: &str) -> Option<String> {
@@ -1733,6 +2472,9 @@ fn parse_mas(stdout: &str) -> Result<Vec<UpdateItem>, String> {
         }
         let bad = || format!("unparseable mas line: {line}");
         let (id, rest) = line.split_once(' ').ok_or_else(bad)?;
+        if !is_mas_id(id) {
+            return Err(bad());
+        }
         let open = rest.rfind('(').ok_or_else(bad)?;
         let name = rest[..open].trim();
         let inner = rest[open + 1..].trim_end_matches(')').trim();
@@ -1745,7 +2487,7 @@ fn parse_mas(stdout: &str) -> Result<Vec<UpdateItem>, String> {
             installed: installed.trim().to_owned(),
             available: available.trim().to_owned(),
             kind: None,
-            upgrade_command: format!("mas upgrade {}", sh_word(id)),
+            upgrade_command: format!("mas upgrade {id}"),
             dismissed_until: 0,
         });
     }
@@ -1765,9 +2507,7 @@ fn parse_pnpm(stdout: &str) -> Result<Vec<UpdateItem>, String> {
     parse_keyed_versions(json, "pnpm update -g --latest")
 }
 
-/// pnpm's shape: `{ "<name>": { "current": …, "latest": … } }`. pnpm's exit
-/// code is not consulted — a non-zero exit with parseable JSON is the normal
-/// "there are outdated packages" result, not an error.
+/// pnpm's shape: `{ "<name>": { "current": …, "latest": … } }`.
 fn parse_keyed_versions(json: &str, upgrade: &str) -> Result<Vec<UpdateItem>, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let obj = v.as_object().ok_or("expected a JSON object")?;
@@ -1831,6 +2571,276 @@ fn parse_mise(stdout: &str) -> Result<Vec<UpdateItem>, String> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_script_at_the_root_path_is_not_the_real_binary() {
+        // mas 7 ships a zsh wrapper; a copy of it cannot run under sudo's
+        // reset environment (exit 127), so the rule must be offered again.
+        assert!(is_script(b"#!/bin/zsh -Ndefgku\n# Copyright"));
+        assert!(
+            !is_script(&[0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00]),
+            "Mach-O 64"
+        );
+        assert!(!is_script(&[0xca, 0xfe, 0xba, 0xbe]), "universal");
+        assert!(!is_script(b""));
+    }
+
+    #[test]
+    fn admin_access_refuses_a_ruled_script() {
+        let dir = std::env::temp_dir().join(format!("scuttler-mas-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("mas");
+        std::fs::write(&script, "#!/bin/zsh\nexec mas \"$@\"\n").unwrap();
+        let rule = format!("u ALL=(root) NOPASSWD: {} upgrade\n", script.display());
+        assert_eq!(access_from(&script, Some(&rule)), AdminAccess::NeedsRule);
+        std::fs::write(&script, [0xcf, 0xfa, 0xed, 0xfe]).unwrap();
+        assert_eq!(access_from(&script, Some(&rule)), AdminAccess::Ready);
+        assert_eq!(
+            access_from(&script, None),
+            AdminAccess::NeedsRule,
+            "no rule file"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    // ---- superseded apps -------------------------------------------------
+
+    /// The rule as written today and as written before 2026-12-03, both
+    /// naming a real file standing in for the root-owned mas.
+    fn rules_for(bin: &Path) -> (String, String) {
+        let new = crate::sudoers::rule_text("u", true)
+            .replace(crate::sudoers::MAS_COPY, &bin.display().to_string());
+        let old: String = new
+            .lines()
+            .filter(|l| !l.starts_with("Cmnd_Alias SCUTTLER_REPLACE"))
+            .map(|l| format!("{}\n", l.trim_end_matches(", SCUTTLER_REPLACE")))
+            .collect();
+        (new, old)
+    }
+
+    #[test]
+    fn a_rule_from_before_the_widening_upgrades_but_does_not_replace() {
+        let dir = std::env::temp_dir().join(format!("scuttler-widen-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let bin = dir.join("mas");
+        std::fs::write(&bin, [0xcf, 0xfa, 0xed, 0xfe]).unwrap();
+        let (new, old) = rules_for(&bin);
+        assert!(old.contains("SCUTTLER_UPDATES") && !old.contains("SCUTTLER_REPLACE"));
+        // Upgrades are untouched by the widening: ready under either rule.
+        assert_eq!(access_from(&bin, Some(&old)), AdminAccess::Ready);
+        assert_eq!(access_from(&bin, Some(&new)), AdminAccess::Ready);
+        // Replacing needs the new rule: the old one asks for admin once more.
+        assert_eq!(
+            replace_access_from(&bin, Some(&old)),
+            AdminAccess::NeedsRule
+        );
+        assert_eq!(replace_access_from(&bin, Some(&new)), AdminAccess::Ready);
+        assert_eq!(replace_access_from(&bin, None), AdminAccess::NeedsRule);
+        // Two of the three verbs, or the verbs in a comment, are not it.
+        let partial = new.replace(" get [0-9]", " got [0-9]");
+        assert_eq!(
+            replace_access_from(&bin, Some(&partial)),
+            AdminAccess::NeedsRule
+        );
+        let commented = format!(
+            "{old}# {b} install [0-9], {b} get [0-9], {b} uninstall [0-9]\n",
+            b = bin.display()
+        );
+        assert_eq!(
+            replace_access_from(&bin, Some(&commented)),
+            AdminAccess::NeedsRule
+        );
+        // A script at the path is not the binary, whatever the rule says.
+        std::fs::write(&bin, "#!/bin/zsh\n").unwrap();
+        assert_eq!(
+            replace_access_from(&bin, Some(&new)),
+            AdminAccess::NeedsRule
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn superseded_pages(action: Action) -> Superseded {
+        Superseded {
+            key: "Pages 14.5".into(),
+            name: "Pages".into(),
+            old_id: Some(409201541),
+            old_version: "14.5".into(),
+            new_name: "Pages".into(),
+            new_id: Some(361309726),
+            new_version: "16.0".into(),
+            action,
+            paid: false,
+            path: None,
+            bundle_id: None,
+            running: false,
+            command: "sudo mas uninstall 409201541".into(),
+            error: None,
+        }
+    }
+
+    #[test]
+    fn superseded_apps_are_never_part_of_an_upgrade() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        let saved = REPORT.lock().unwrap().take();
+        *REPORT.lock().unwrap() = Some(UpdatesReport {
+            sources: vec![UpdateSource {
+                id: MAS.into(),
+                upgrade_command: "mas upgrade".into(),
+                items: vec![UpdateItem {
+                    name: "Kindle".into(),
+                    upgrade_command: "mas upgrade 302584613".into(),
+                    ..Default::default()
+                }],
+                superseded: vec![superseded_pages(Action::Remove)],
+                admin: Some(AdminAccess::Ready),
+                replace_admin: Some(AdminAccess::Ready),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        // The App Store's own "upgrade all": the pending update, nothing else.
+        let jobs = jobs_for(MAS, None).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].command, "mas upgrade 302584613");
+        // "Upgrade everything" walks the package managers; the superseded
+        // source is not one, and no job of any source uninstalls anything.
+        assert!(SOURCES.iter().all(|d| d.id != superseded::SOURCE_ID));
+        let all = jobs_for("all", None).unwrap_or_default();
+        assert!(all
+            .iter()
+            .all(|j| j.source != superseded::SOURCE_ID && !j.command.contains("uninstall")));
+        // A superseded key is not a package of the App Store source either.
+        assert!(jobs_for(MAS, Some("Pages 14.5")).is_err());
+        // The count line the bar logs is the updates alone.
+        assert_eq!(
+            summary(REPORT.lock().unwrap().as_ref().unwrap()),
+            "refreshed: mas 1"
+        );
+        *REPORT.lock().unwrap() = saved;
+    }
+
+    #[test]
+    fn supersede_refuses_an_unknown_row_and_runs_nothing_without_the_widened_rule() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        reset_runner();
+        let saved = REPORT.lock().unwrap().take();
+        assert!(supersede("Pages 14.5").is_err(), "no report");
+        *REPORT.lock().unwrap() = Some(UpdatesReport {
+            sources: vec![UpdateSource {
+                id: MAS.into(),
+                superseded: vec![superseded_pages(Action::Remove)],
+                admin: Some(AdminAccess::Ready),
+                // The rule on this Mac predates the widening.
+                replace_admin: Some(AdminAccess::NeedsRule),
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        assert!(supersede("Keynote 14.5").is_err(), "not in the report");
+        // Known row, old rule: accepted, and nothing is queued or asked.
+        assert_eq!(supersede("Pages 14.5"), Ok(()));
+        let runner = RUNNER.lock().unwrap();
+        assert!(runner.queue.is_empty() && runner.current.is_none());
+        drop(runner);
+        assert_eq!(*APPROVAL.lock().unwrap(), None);
+        *REPORT.lock().unwrap() = saved;
+    }
+
+    #[test]
+    fn a_finished_switch_drops_its_row_and_only_its_row() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        let saved = REPORT.lock().unwrap().take();
+        let mut numbers = superseded_pages(Action::Remove);
+        numbers.key = "Numbers 14.5".into();
+        *REPORT.lock().unwrap() = Some(UpdatesReport {
+            sources: vec![UpdateSource {
+                id: MAS.into(),
+                items: vec![UpdateItem {
+                    name: "Pages 14.5".into(),
+                    ..Default::default()
+                }],
+                superseded: vec![superseded_pages(Action::Remove), numbers],
+                ..Default::default()
+            }],
+            ..Default::default()
+        });
+        set_superseded("Pages 14.5", |e| e.running = true);
+        assert!(superseded_entry("Pages 14.5").unwrap().running);
+        drop_superseded("Pages 14.5");
+        assert_eq!(superseded_entry("Pages 14.5"), None);
+        assert!(superseded_entry("Numbers 14.5").is_some());
+        // An update that happens to share the text is not touched.
+        let report = REPORT.lock().unwrap();
+        assert_eq!(report.as_ref().unwrap().sources[0].items.len(), 1);
+        drop(report);
+        *REPORT.lock().unwrap() = saved;
+    }
+
+    #[test]
+    fn a_switch_gets_the_long_stall_and_its_sheet_names_what_it_does() {
+        assert_eq!(stall_for(superseded::SOURCE_ID), ROOT_UPGRADE_STALL);
+        assert_eq!(
+            supersede_reason(&superseded_pages(Action::Switch)),
+            "replace Pages 14.5 with Pages 16.0"
+        );
+        assert_eq!(
+            supersede_reason(&superseded_pages(Action::Remove)),
+            "remove Pages 14.5, which Pages 16.0 replaces"
+        );
+    }
+
+    #[test]
+    fn superseded_rows_ride_the_app_store_row_and_stay_off_the_wire_when_none() {
+        let mut row = UpdateSource {
+            id: MAS.into(),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&row).unwrap();
+        assert!(!json.contains("superseded") && !json.contains("replaceAdmin"));
+        row.superseded = vec![superseded_pages(Action::Remove)];
+        row.superseded_error = Some("App Store lookup failed: HTTP 503".into());
+        row.replace_admin = Some(AdminAccess::NeedsRule);
+        let v = serde_json::to_value(&row).unwrap();
+        assert_eq!(v["superseded"][0]["key"], "Pages 14.5");
+        assert_eq!(v["superseded"][0]["oldId"], 409201541u64);
+        assert_eq!(v["superseded"][0]["newVersion"], "16.0");
+        assert_eq!(v["superseded"][0]["action"], "remove");
+        assert_eq!(v["superseded"][0]["running"], false);
+        assert!(v["superseded"][0].get("error").is_none());
+        assert_eq!(v["supersededError"], "App Store lookup failed: HTTP 503");
+        assert_eq!(v["replaceAdmin"], "needsRule");
+    }
+
+    #[test]
+    fn a_renamed_formula_is_read_from_brews_error() {
+        let stderr = "==> Downloading Homebrew API data\n\
+            Error: cloudflare-wrangler was renamed to wrangler and needs to be migrated by running:\n  \
+            brew migrate cloudflare-wrangler\n";
+        assert_eq!(
+            parse_migrations(stderr),
+            vec![Migration {
+                from: "cloudflare-wrangler".into(),
+                to: "wrangler".into()
+            }]
+        );
+        assert!(parse_migrations("Error: something else broke\n").is_empty());
+        assert!(
+            parse_migrations(
+                "Error: a; rm -rf / was renamed to b and needs to be migrated by running:"
+            )
+            .is_empty(),
+            "a name that is not a formula name is ignored"
+        );
+        let two = "Error: a was renamed to b and needs to be migrated by running:\n\
+            Error: python@3.12 was renamed to python3 and needs to be migrated by running:\n";
+        assert_eq!(parse_migrations(two).len(), 2);
+    }
+
+    #[test]
+    fn migrate_refuses_a_name_brew_did_not_ask_for() {
+        assert!(migrate("not-renamed").is_err());
+        assert!(migrate("bad name; rm").is_err());
+    }
+
     /// Runner tests share the one static RUNNER; they take this in turn.
     static RUNNER_TEST_LOCK: Mutex<()> = Mutex::new(());
 
@@ -1854,22 +2864,57 @@ mod tests {
     fn root_command_rewrites_each_segment_that_is_the_binary() {
         let mas = Path::new("/opt/homebrew/bin/mas");
         assert_eq!(
-            root_command("mas upgrade 1502839586", "mas", mas),
-            "/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 1502839586"
+            root_command("mas upgrade 1502839586", "mas", mas).as_deref(),
+            Some("/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 1502839586")
         );
         assert_eq!(
-            root_command("mas upgrade 1 && mas upgrade 2", "mas", mas),
-            "/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 1 && /usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 2"
+            root_command("mas upgrade 1 && mas upgrade 2", "mas", mas).as_deref(),
+            Some("/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 1 && /usr/bin/sudo -n /opt/homebrew/bin/mas upgrade 2")
         );
         assert_eq!(
-            root_command("mas", "mas", mas),
-            "/usr/bin/sudo -n /opt/homebrew/bin/mas"
+            root_command("mas", "mas", mas).as_deref(),
+            Some("/usr/bin/sudo -n /opt/homebrew/bin/mas")
+        );
+        assert_eq!(
+            root_command("mas upgrade", "mas", mas).as_deref(),
+            Some("/usr/bin/sudo -n /opt/homebrew/bin/mas upgrade")
         );
         // A segment that is some other command is not touched (nor is `masX`).
         assert_eq!(
-            root_command("brew upgrade && mastodon up", "mas", mas),
-            "brew upgrade && mastodon up"
+            root_command("brew upgrade && mastodon up", "mas", mas).as_deref(),
+            Some("brew upgrade && mastodon up")
         );
+    }
+
+    #[test]
+    fn root_command_refuses_anything_but_upgrade_with_numeric_ids() {
+        // The sudoers rule allows `mas upgrade *`: whatever follows `upgrade`
+        // runs as root, so only App Store ids get there.
+        let mas = Path::new("/usr/local/libexec/scuttler/mas");
+        for bad in [
+            "mas upgrade --help",
+            "mas upgrade -1",
+            "mas upgrade 12a",
+            "mas upgrade 1; rm -rf ~",
+            "mas upgrade '1'",
+            "mas install 1",
+            "mas update 1",
+            "mas upgrade 1 && mas upgrade -x",
+        ] {
+            assert_eq!(root_command(bad, "mas", mas), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn mas_ids_are_digits_only() {
+        assert!(is_mas_id("409183694"));
+        assert!(is_mas_id("1"));
+        assert!(!is_mas_id(""));
+        assert!(!is_mas_id("-1"));
+        assert!(!is_mas_id("--force"));
+        assert!(!is_mas_id("12a"));
+        assert!(!is_mas_id("\u{ff11}\u{ff12}")); // full-width digits are not ASCII
+        assert!(!is_mas_id("1 2"));
     }
 
     #[test]
@@ -1904,8 +2949,101 @@ mod tests {
 
     #[test]
     fn stall_is_measured_from_the_last_line() {
-        assert!(!stalled(1_000, 1_000 + UPGRADE_STALL.as_secs() - 1));
-        assert!(stalled(1_000, 1_000 + UPGRADE_STALL.as_secs()));
+        let limit = stall_for("brew");
+        assert_eq!(limit, UPGRADE_STALL);
+        assert!(!stalled(1_000, 1_000 + limit.as_secs() - 1, limit));
+        assert!(stalled(1_000, 1_000 + limit.as_secs(), limit));
+    }
+
+    #[test]
+    fn an_app_store_download_gets_hours_before_it_counts_as_stalled() {
+        let limit = stall_for("mas");
+        assert_eq!(limit, ROOT_UPGRADE_STALL);
+        // Final Cut Pro, silent for 40 minutes on a slow line, is not stalled.
+        assert!(!stalled(1_000, 1_000 + 40 * 60, limit));
+    }
+
+    #[test]
+    fn brew_names_each_package_as_it_lands() {
+        assert_eq!(
+            brew_upgraded("\u{1f37a}  /opt/homebrew/Cellar/wrangler/4.51.0: 1,204 files, 98MB"),
+            Some("wrangler")
+        );
+        assert_eq!(
+            brew_upgraded(
+                "\u{1f37a}  /usr/local/Cellar/gcc/15.2.0_1: 1,600 files, 470MB, built in 3 seconds"
+            ),
+            Some("gcc")
+        );
+        assert_eq!(
+            brew_upgraded("\u{1f37a}  ghostty was successfully upgraded!"),
+            Some("ghostty")
+        );
+        assert_eq!(brew_upgraded("==> Upgrading wrangler"), None);
+        assert_eq!(
+            brew_upgraded("==> Pouring wrangler--4.51.0.arm64_tahoe.bottle.tar.gz"),
+            None
+        );
+        assert_eq!(brew_upgraded(""), None);
+    }
+
+    #[test]
+    fn app_store_upgrades_are_one_job_per_app_and_each_drops_at_once() {
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        let saved = REPORT.lock().unwrap().take();
+        let app = |name: &str, id: u32| UpdateItem {
+            name: name.into(),
+            installed: "1".into(),
+            available: "2".into(),
+            kind: None,
+            upgrade_command: format!("mas upgrade {id}"),
+            dismissed_until: 0,
+        };
+        let brew = |name: &str| UpdateItem {
+            upgrade_command: format!("brew upgrade {name}"),
+            ..app(name, 0)
+        };
+        *REPORT.lock().unwrap() = Some(UpdatesReport {
+            sources: vec![
+                UpdateSource {
+                    id: "mas".into(),
+                    items: vec![app("Kindle", 302584613), app("Numbers", 361304891)],
+                    ..Default::default()
+                },
+                UpdateSource {
+                    id: "brew".into(),
+                    items: vec![brew("wrangler"), brew("mitchmalone/tap/scuttler")],
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        assert_eq!(
+            jobs_for("mas", None).unwrap(),
+            vec![
+                job_with("mas", Some("Kindle"), "mas upgrade 302584613"),
+                job_with("mas", Some("Numbers"), "mas upgrade 361304891"),
+            ]
+        );
+        drop_item("mas", "Kindle");
+        drop_item("brew", "scuttler");
+        let report = REPORT.lock().unwrap().take();
+        *REPORT.lock().unwrap() = saved;
+        let names = |id: &str| -> Vec<String> {
+            report
+                .as_ref()
+                .unwrap()
+                .sources
+                .iter()
+                .find(|s| s.id == id)
+                .unwrap()
+                .items
+                .iter()
+                .map(|i| i.name.clone())
+                .collect()
+        };
+        assert_eq!(names("mas"), vec!["Numbers"]);
+        assert_eq!(names("brew"), vec!["wrangler"]);
     }
 
     #[test]
@@ -1970,6 +3108,11 @@ mod tests {
         assert_eq!(out[1].installed, "2.1");
         assert_eq!(out[1].available, "2.2");
         assert!(parse_mas("not a mas line at all").is_err());
+        // The id is the first token and becomes an argument to root's mas:
+        // anything but digits is refused, never quoted through.
+        assert!(parse_mas("-1 Evil (1.0 -> 2.0)").is_err());
+        assert!(parse_mas("--force Evil (1.0 -> 2.0)").is_err());
+        assert!(parse_mas("12a Odd (1.0 -> 2.0)").is_err());
     }
 
     #[test]
@@ -2006,6 +3149,43 @@ mod tests {
     }
 
     #[test]
+    fn disabled_scans_and_stale_generations_do_no_work() {
+        for generation in [0, 1, 3] {
+            assert!(!active(generation));
+            assert!(scan(None, true, generation).sources.is_empty());
+            assert_eq!(
+                check_source(&SOURCES[0], Path::new("/nonexistent"), generation),
+                UpdateSource::default()
+            );
+        }
+    }
+
+    #[test]
+    fn check_timeout_includes_inherited_output_pipes() {
+        let start = Instant::now();
+        assert!(run_check(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 3 & wait"],
+            Duration::from_millis(100)
+        )
+        .is_err());
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn failed_check_does_not_report_empty_success() {
+        assert_eq!(
+            run_check(
+                Path::new("/bin/sh"),
+                &["-c", "echo offline >&2; exit 2"],
+                Duration::from_secs(2)
+            )
+            .unwrap_err(),
+            "offline"
+        );
+    }
+
+    #[test]
     fn run_check_reports_timeout() {
         let err =
             run_check(Path::new("/bin/sleep"), &["2"], Duration::from_millis(100)).unwrap_err();
@@ -2016,9 +3196,10 @@ mod tests {
     fn run_check_captures_both_streams_regardless_of_exit_code() {
         // `sh -c 'echo out; echo err >&2; exit 1'` — a non-zero exit whose
         // stdout is still meaningful, exactly pnpm's shape.
-        let (out, err) = run_check(
+        let (out, err) = run_check_with_status(
             Path::new("/bin/sh"),
             &["-c", "echo out; echo err >&2; exit 1"],
+            true,
             Duration::from_secs(5),
         )
         .unwrap();
@@ -2087,6 +3268,7 @@ mod tests {
 
     fn job(source: &str, item: Option<&str>) -> UpgradeJob {
         UpgradeJob {
+            replacement: None,
             source: source.into(),
             item: item.map(Into::into),
             command: format!("echo {source}"),
@@ -2101,7 +3283,7 @@ mod tests {
         let many: String = (0..(TAIL_LINES + 5))
             .map(|i| format!("line {i}\n"))
             .collect();
-        tail_lines(Some(std::io::Cursor::new(many.into_bytes())))
+        tail_lines(Some(std::io::Cursor::new(many.into_bytes())), "mise".into())
             .join()
             .unwrap();
         let tail = RUNNER
@@ -2253,6 +3435,9 @@ mod tests {
 
     #[test]
     fn jobs_for_all_is_one_job_per_present_source() {
+        // With no report, a root source has no apps to split into: one job.
+        let _guard = RUNNER_TEST_LOCK.lock().unwrap();
+        let saved = REPORT.lock().unwrap().take();
         let expected: Vec<&str> = SOURCES
             .iter()
             .filter(|def| locate(def.binary).is_some())
@@ -2265,11 +3450,13 @@ mod tests {
         );
         assert!(jobs.iter().all(|j| j.item.is_none()));
         let one = jobs_for("brew", None).unwrap();
+        *REPORT.lock().unwrap() = saved;
         assert_eq!(one, vec![job_with("brew", None, "brew upgrade")]);
     }
 
     fn job_with(source: &str, item: Option<&str>, command: &str) -> UpgradeJob {
         UpgradeJob {
+            replacement: None,
             source: source.into(),
             item: item.map(Into::into),
             command: command.into(),
@@ -2442,6 +3629,32 @@ mod tests {
             load_dismissals(Path::new("/nonexistent/x.json")),
             Dismissals::new()
         );
+    }
+
+    #[test]
+    fn error_line_is_mises_first_error_else_the_last_line() {
+        // pnpm behind a mise shim after a Node upgrade dropped corepack's pnpm
+        // (2026-12-10): the last line is a hint, the first is the cause.
+        let shim = "mise ERROR pnpm is not provided by the active node@24.24.0 (set by ~/.config/mise/config.toml)\n\
+pnpm is provided by: node@24.23.0\n\
+Install it for the active version, or switch to a version that provides it.\n\
+mise ERROR Version: 2026.12.6 macos-arm64 (2026-12-09)\n\
+mise ERROR Run with --verbose or MISE_VERBOSE=1 for more information\n";
+        assert_eq!(
+            error_line(shim).as_deref(),
+            Some(
+                "pnpm is not provided by the active node@24.24.0 (set by ~/.config/mise/config.toml)"
+            )
+        );
+        assert_eq!(
+            error_line("Warning: something\nError: no such keg\n\n").as_deref(),
+            Some("Error: no such keg")
+        );
+        assert_eq!(
+            error_line("mise ERROR \nreal reason\n").as_deref(),
+            Some("real reason")
+        );
+        assert_eq!(error_line("\n"), None);
     }
 
     #[test]

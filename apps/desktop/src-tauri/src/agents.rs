@@ -31,9 +31,14 @@ const DEFAULT_STALE_SECS: u64 = 12 * 3600;
 /// don't; both come back on their next event if we called it early.
 const UNVERIFIABLE_STALE_SECS: u64 = 15 * 60;
 
-/// Monitoring is off by default (Settings → Agents). The socket stays bound
-/// either way — cheaper and simpler than tearing down a blocked accept loop —
-/// but events are discarded and list() is empty while disabled.
+/// Only enabled monitors own a listener. A generation invalidates old connections
+/// even when the user turns monitoring straight back on.
+struct Listener {
+    thread: std::thread::JoinHandle<()>,
+    stop: std::sync::mpsc::Sender<()>,
+}
+static LISTENER: Mutex<Option<Listener>> = Mutex::new(None);
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static MONITOR: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static PRUNE_SECS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(DEFAULT_STALE_SECS);
@@ -41,12 +46,29 @@ static PRUNE_SECS: std::sync::atomic::AtomicU64 =
 /// Apply settings; called at setup and from the config watcher.
 pub fn configure(cfg: &crate::config::AgentsConfig) {
     use std::sync::atomic::Ordering;
-    MONITOR.store(cfg.monitor, Ordering::Relaxed);
+    let mut listener = LISTENER.lock().unwrap();
+    if cfg.monitor != listener.is_some() {
+        MONITOR.store(false, Ordering::Release);
+        GENERATION.fetch_add(1, Ordering::SeqCst);
+        let mut sessions = SESSIONS.lock().unwrap();
+        sessions.clear();
+        if cfg.monitor {
+            match load(&state_file()) {
+                Ok(saved) => *sessions = saved,
+                Err(e) => eprintln!("[scuttler agents] load failed: {e}"),
+            }
+        }
+        if let Err(e) = set_listener(&mut listener, cfg.monitor, &socket_path()) {
+            sessions.clear();
+            eprintln!("[scuttler agents] socket failed: {e}");
+        }
+        MONITOR.store(listener.is_some(), Ordering::Release);
+    }
     PRUNE_SECS.store(u64::from(cfg.prune_hours.max(1)) * 3600, Ordering::Relaxed);
 }
 
 fn monitoring() -> bool {
-    MONITOR.load(std::sync::atomic::Ordering::Relaxed)
+    MONITOR.load(std::sync::atomic::Ordering::Acquire)
 }
 
 fn stale_secs() -> u64 {
@@ -111,10 +133,15 @@ pub struct AgentSession {
     /// the card can say why; `None` until the pane has been looked at.
     #[serde(default)]
     pub rule: Option<String>,
-    /// How full the agent's context is, 0–100, when its transcript says
+    /// How full the agent's context is, 0–100, only when its window is known
     /// (Claude only: claude_sessions.rs). None means unknown, not empty.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_pct: Option<u8>,
+    /// Context tokens used, when the transcript says, window known or not;
+    /// the card shows these raw when `context_pct` is None (DECISIONS
+    /// 2026-11-30).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_tokens: Option<u64>,
     /// The session's own name when its agent reports one (Claude's session
     /// file); the card titles a tile with it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -163,6 +190,9 @@ static SESSIONS: Mutex<Vec<AgentSession>> = Mutex::new(Vec::new());
 /// stamped with its current tmux location so the UI can group by session and
 /// order by tab.
 pub fn list() -> Vec<AgentSession> {
+    if !monitoring() {
+        return Vec::new();
+    }
     let mut all = own_list();
     all.extend(crate::herdr::list());
     all.sort_by(|a, b| {
@@ -184,6 +214,9 @@ fn own_list() -> Vec<AgentSession> {
     }
     let (layout, layout_fresh) = tmux_layout();
     let mut sessions = SESSIONS.lock().unwrap();
+    if !monitoring() {
+        return Vec::new();
+    }
     let now = now_secs();
     let stale = stale_secs();
     let dropped = reap(&mut sessions, &layout, layout_fresh, now, stale, comm_of);
@@ -440,45 +473,60 @@ fn strip_status_suffix(name: &str) -> &str {
     }
 }
 
-/// Start the listener. Called once at setup regardless of `bar.enabled` — the
-/// `agents` panel wants the data even on a bar-less install.
-pub fn start() {
-    std::thread::spawn(move || {
-        if let Ok(saved) = load(&state_file()) {
-            *SESSIONS.lock().unwrap() = saved;
+/// Drop the listening socket on disable. A wake connection releases blocking
+/// accept without an idle polling loop. No other thread unlinks the socket.
+fn set_listener(
+    worker: &mut Option<Listener>,
+    enabled: bool,
+    path: &std::path::Path,
+) -> std::io::Result<()> {
+    use std::sync::atomic::Ordering;
+    if enabled == worker.is_some() {
+        return Ok(());
+    }
+    if let Some(Listener { thread, stop }) = worker.take() {
+        drop(stop);
+        if UnixStream::connect(path).is_ok() {
+            let _ = thread.join();
         }
-        let path = socket_path();
-        if let Some(dir) = path.parent() {
-            if let Err(e) = std::fs::create_dir_all(dir) {
-                eprintln!("[scuttler agents] state dir failed: {e}");
-                return;
-            }
-        }
-        // A previous instance's socket file blocks bind; it's ours to replace.
-        let _ = std::fs::remove_file(&path);
-        let listener = match UnixListener::bind(&path) {
-            Ok(l) => l,
-            Err(e) => {
-                eprintln!("[scuttler agents] socket bind failed: {e}");
-                return;
-            }
-        };
-        if let Err(e) = restrict_permissions(&path) {
-            eprintln!("[scuttler agents] socket chmod failed: {e}");
-        }
+        return std::fs::remove_file(path);
+    }
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    use std::os::unix::fs::FileTypeExt;
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket()) {
+        std::fs::remove_file(path)?;
+    }
+    let listener = UnixListener::bind(path)?;
+    restrict_permissions(path)?;
+    let generation = GENERATION.load(Ordering::SeqCst);
+    let (stop, rx) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
         for stream in listener.incoming() {
+            if matches!(
+                rx.try_recv(),
+                Err(std::sync::mpsc::TryRecvError::Disconnected)
+            ) {
+                break;
+            }
             let Ok(stream) = stream else { continue };
-            std::thread::spawn(move || handle(stream));
+            std::thread::spawn(move || handle(stream, generation));
         }
     });
+    *worker = Some(Listener { thread, stop });
+    Ok(())
 }
 
-fn handle(stream: UnixStream) {
+fn handle(stream: UnixStream, generation: u64) {
+    let current =
+        || monitoring() && generation == GENERATION.load(std::sync::atomic::Ordering::SeqCst);
+    let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(5)));
     let reader = std::io::BufReader::new(stream);
     for line in reader.lines() {
         let Ok(line) = line else { break };
-        if !monitoring() {
-            continue;
+        if !current() {
+            return;
         }
         let Ok(event) = serde_json::from_str::<AgentEvent>(&line) else {
             continue;
@@ -486,15 +534,22 @@ fn handle(stream: UnixStream) {
         let session = event.session.clone();
         let applied = {
             let mut sessions = SESSIONS.lock().unwrap();
+            if !current() {
+                return;
+            }
             apply(&mut sessions, event, now_secs())
         };
         if applied {
             poke_look(&session);
-        }
-        if applied {
-            if let Err(e) = save(&state_file(), &own_list()) {
+            let snapshot = own_list();
+            let guard = LISTENER.lock().unwrap();
+            if !current() {
+                return;
+            }
+            if let Err(e) = save(&state_file(), &snapshot) {
                 eprintln!("[scuttler agents] state save failed: {e}");
             }
+            drop(guard);
             // The bar re-snapshots immediately — state flips beat the 1 Hz tick.
             crate::bar::push();
         }
@@ -982,6 +1037,14 @@ const TURN_END_GRACE_SECS: u64 = 30;
 /// disagreed this long; a newer one wins at once.
 const FILE_LAG_SECS: u64 = 5;
 
+/// A transcript's context reading: tokens always, a percentage only when the
+/// window is known.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Context {
+    tokens: u64,
+    pct: Option<u8>,
+}
+
 /// What Claude says about one of our sessions this tick.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ClaudeReport {
@@ -993,8 +1056,8 @@ struct ClaudeReport {
     pane: Option<String>,
     /// The transcript's turn verdict.
     tail: Option<crate::claude_sessions::Tail>,
-    /// Context used, 0–100, from the transcript's last usage.
-    context: Option<u8>,
+    /// Context used, from the transcript's last usage.
+    context: Option<Context>,
     /// Claude's name for the session.
     name: Option<String>,
 }
@@ -1058,7 +1121,10 @@ fn claude_reports(sessions: &[AgentSession]) -> Vec<ClaudeReport> {
                 status_at: f.status_at,
                 pane: f.pane.clone(),
                 tail: state.tail,
-                context: state.tokens.map(crate::claude_sessions::context_pct),
+                context: state.tokens.map(|tokens| Context {
+                    tokens,
+                    pct: crate::claude_sessions::context_pct(tokens, state.window),
+                }),
                 name: f.name.clone(),
             }
         })
@@ -1118,9 +1184,12 @@ fn reconcile_claude(sessions: &mut [AgentSession], reports: &[ClaudeReport], now
     for r in reports {
         if let Some(s) = sessions.iter_mut().find(|s| s.session == r.session) {
             changed |= reconcile(s, r, now);
-            if r.context.is_some() && s.context_pct != r.context {
-                s.context_pct = r.context;
-                changed = true;
+            if let Some(c) = r.context {
+                if s.context_tokens != Some(c.tokens) || s.context_pct != c.pct {
+                    s.context_tokens = Some(c.tokens);
+                    s.context_pct = c.pct;
+                    changed = true;
+                }
             }
             if r.name.is_some() && s.name != r.name {
                 s.name = r.name.clone();
@@ -1268,6 +1337,23 @@ fn now_secs() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn socket_lives_only_while_enabled() {
+        let dir = std::env::temp_dir().join(format!("scuttler-monitor-{}", std::process::id()));
+        let path = dir.join("test.sock");
+        let mut listener = None;
+        set_listener(&mut listener, false, &path).unwrap();
+        assert!(!path.exists());
+        set_listener(&mut listener, true, &path).unwrap();
+        let first = listener.as_ref().unwrap().thread.thread().id();
+        set_listener(&mut listener, true, &path).unwrap();
+        assert_eq!(listener.as_ref().unwrap().thread.thread().id(), first);
+        set_listener(&mut listener, false, &path).unwrap();
+        assert!(listener.is_none());
+        assert!(!path.exists());
+        std::fs::remove_dir(dir).unwrap();
+    }
 
     #[test]
     fn tmux_is_always_forced_to_utf8() {
@@ -1705,9 +1791,13 @@ mod tests {
     fn context_lands_on_the_session_and_unknown_keeps_the_last() {
         let mut sessions = vec![paned("a", "%1")];
         let mut r = report("a", None, 0, None);
-        r.context = Some(48);
+        r.context = Some(Context {
+            tokens: 480_000,
+            pct: Some(48),
+        });
         assert!(reconcile_claude(&mut sessions, &[r.clone()], 10));
         assert_eq!(sessions[0].context_pct, Some(48));
+        assert_eq!(sessions[0].context_tokens, Some(480_000));
         assert!(
             !reconcile_claude(&mut sessions, &[r.clone()], 11),
             "unchanged"
@@ -1715,6 +1805,16 @@ mod tests {
         r.context = None;
         assert!(!reconcile_claude(&mut sessions, &[r.clone()], 12));
         assert_eq!(sessions[0].context_pct, Some(48));
+        r.context = Some(Context {
+            tokens: 412_000,
+            pct: None,
+        });
+        assert!(reconcile_claude(&mut sessions, &[r.clone()], 12));
+        assert_eq!(
+            sessions[0].context_pct, None,
+            "window unknown: the old percentage goes, tokens stay"
+        );
+        assert_eq!(sessions[0].context_tokens, Some(412_000));
         r.name = Some("Scuttler".into());
         assert!(reconcile_claude(&mut sessions, &[r], 13));
         assert_eq!(sessions[0].name.as_deref(), Some("Scuttler"));

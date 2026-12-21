@@ -625,9 +625,8 @@ export default function Home() {
               install, then Desktop, Theme and Machine as toggles you turn on —
               the Omarchy shape, without Linux. Explicit non-goals hold: no file
               search, no snippets, no granted permissions, nothing that phones
-              home. What&rsquo;s open, and what would start each item, is the
-              repo&rsquo;s{' '}
-              <a href={`${GITHUB_URL}/blob/v0.8.8/docs/ROADMAP.md`}>ROADMAP</a>.
+              home. What&rsquo;s done and what&rsquo;s open is the{' '}
+              <a href="#roadmap">list alongside</a>.
             </p>
           </div>
           <div className="grid gap-3 rounded-xl border border-(--hair) bg-(--bg) px-6 py-[22px] text-[13px]">

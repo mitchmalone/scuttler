@@ -7,7 +7,7 @@ use crate::{
     config::Config,
     error::{CmdError, CmdResult},
     frecency,
-    indexer::{IndexItem, ItemKind},
+    indexer::{IndexItem, Launch},
     panel, terminal, AppState,
 };
 
@@ -360,9 +360,49 @@ pub async fn bar_switch_workspace(ws: String) -> CmdResult<()> {
     crate::bar::switch_workspace(&ws)
 }
 
+/// `width` and `pinned` are a wide tenant's (the scratchpad's): fields here instead of
+/// a second command (invariant 3). Left out, the panel is the prompt's width and hides
+/// on a click elsewhere, as it always has.
 #[tauri::command]
-pub fn resize_panel(app: AppHandle, height: f64) -> CmdResult<()> {
-    panel::resize(&app, height)
+pub fn resize_panel(
+    app: AppHandle,
+    height: f64,
+    width: Option<f64>,
+    pinned: Option<bool>,
+) -> CmdResult<()> {
+    panel::resize(&app, height, width, pinned.unwrap_or(false))
+}
+
+// ---- Scratchpad (scratchpad.rs, DECISIONS 2026-12-15) ----------------------
+
+/// Every pad with its text, oldest first. Read when the panel opens, never before.
+#[tauri::command]
+pub async fn scratchpad_list() -> CmdResult<crate::scratchpad::PadList> {
+    crate::scratchpad::list(&crate::scratchpad::dir())
+}
+
+#[tauri::command]
+pub async fn scratchpad_write(
+    name: String,
+    content: String,
+    expected: Option<String>,
+) -> CmdResult<()> {
+    crate::scratchpad::write(
+        &crate::scratchpad::dir(),
+        &name,
+        &content,
+        expected.as_deref(),
+    )
+}
+
+#[tauri::command]
+pub async fn scratchpad_rename(from: String, to: String, expected: String) -> CmdResult<()> {
+    crate::scratchpad::rename(&crate::scratchpad::dir(), &from, &to, &expected)
+}
+
+#[tauri::command]
+pub async fn scratchpad_delete(name: String, expected: String) -> CmdResult<()> {
+    crate::scratchpad::delete(&crate::scratchpad::dir(), &name, &expected)
 }
 
 #[tauri::command]
@@ -395,23 +435,33 @@ pub fn execute(
         frecency::record(&db, &item.id, &query, frecency::now_secs())?;
     }
 
-    match item.kind {
-        ItemKind::Link if item.browser.is_some() => {
-            // infallible: guarded by the match arm
-            let browser = item.browser.as_deref().unwrap();
+    perform(&app, &state, &item)
+}
+
+/// Do what an item's launch says. Shared by Enter and custom shortcuts, so a hotkey
+/// bound to a built-in `scuttler — …` row or a link with a browser behaves exactly as
+/// Enter on that row does.
+fn perform(app: &AppHandle, state: &AppState, item: &IndexItem) -> CmdResult<()> {
+    match item.launch() {
+        Launch::Open {
+            target,
+            browser: Some(browser),
+        } => {
             Command::new("open")
                 .arg("-a")
                 .arg(browser)
-                .arg(&item.path)
+                .arg(target)
                 .spawn()?;
         }
-        ItemKind::App | ItemKind::Settings | ItemKind::Link => {
+        Launch::Open {
+            target,
+            browser: None,
+        } => {
             // `open` handles both bundle paths and x-apple.systempreferences: deep links,
             // with standard NSWorkspace activation (already-running apps come to front).
-            Command::new("open").arg(&item.path).spawn()?;
+            Command::new("open").arg(target).spawn()?;
         }
-        ItemKind::Command => {
-            let slug = item.id.trim_start_matches("cmd:");
+        Launch::Command(slug) => {
             // "Toggle Dark Mode" while the theme policy owns light/dark: flip the
             // policy, not the OS (DECISIONS 2026-09-11, policy). Rust reads one string;
             // the flip itself is TypeScript's (use-appearance-policy).
@@ -433,22 +483,22 @@ pub fn execute(
                 crate::system_commands::run(slug)?;
             }
         }
-        ItemKind::Scuttler => match item.id.as_str() {
-            "scuttler:quit" => app.exit(0),
-            "scuttler:settings" => crate::settings_window::open(&app)?,
-            "scuttler:reindex" => crate::indexer::refresh(&app),
-            "scuttler:colorpicker" => crate::colorpicker::pick(&app),
+        Launch::Scuttler(action) => match action {
+            "quit" => app.exit(0),
+            "settings" => crate::settings_window::open(app)?,
+            "reindex" => crate::indexer::refresh(app),
+            "colorpicker" => crate::colorpicker::pick(app),
             // A launchable row (so a custom shortcut can bind it): summon into `theme ⏎`.
-            "scuttler:theme" => open_panel(app.clone(), "theme".into())?,
-            "scuttler:wallpaper" => {
+            "theme" => open_panel(app.clone(), "theme".into())?,
+            "wallpaper" => {
                 crate::theme::wallpaper_next_current()?;
             }
-            "scuttler:config" => {
+            "config" => {
                 Command::new("open")
                     .arg(crate::config::config_path())
                     .spawn()?;
             }
-            other => return Err(CmdError::NotFound(other.to_string())),
+            other => return Err(CmdError::NotFound(format!("scuttler:{other}"))),
         },
     }
     Ok(())
@@ -467,22 +517,19 @@ pub fn run_bang(app: AppHandle, state: State<'_, AppState>, command: String) -> 
 pub fn launch_by_name(app: &AppHandle, name: &str) -> CmdResult<()> {
     use tauri::Manager;
     let state = app.state::<AppState>();
-    let needle = name.to_lowercase();
     let item = {
         let index = state.index.read().unwrap();
-        index
-            .iter()
-            .find(|i| i.name.to_lowercase() == needle)
-            .or_else(|| {
-                index
-                    .iter()
-                    .find(|i| i.name.to_lowercase().starts_with(&needle))
-            })
+        crate::indexer::find_by_name(&index, name)
             .cloned()
             .ok_or_else(|| CmdError::NotFound(name.to_string()))?
     };
-    Command::new("open").arg(&item.path).spawn()?;
-    Ok(())
+    perform(app, &state, &item)
+}
+
+/// The only URLs `open_url` and quicklinks hand to `open`: web pages, never
+/// `file://`, an app path or another scheme's handler.
+fn is_http_url(url: &str) -> bool {
+    url.starts_with("http://") || url.starts_with("https://")
 }
 
 #[tauri::command]
@@ -506,8 +553,25 @@ pub fn script_action(app: AppHandle, action: crate::scripts::ScriptAction) -> Cm
     panel::hide(&app);
     match action {
         ScriptAction::Copy(text) => crate::clipboard::set_string(&text),
+        // An http(s) URL, or a file or folder that opening does not run: the value is
+        // a script's, a widget's or a plugin's, never ours (open_target.rs).
         ScriptAction::Open(target) => {
-            Command::new("open").arg(&target).spawn()?;
+            use crate::open_target::OpenTarget;
+            let home = dirs::home_dir();
+            match crate::open_target::resolve(&target, home.as_deref()) {
+                Ok(OpenTarget::Url(url)) => {
+                    Command::new("open").arg(url).spawn()?;
+                }
+                Ok(OpenTarget::Path(path)) => {
+                    Command::new("open").arg(path).spawn()?;
+                }
+                Err(refused) => {
+                    let line = format!("Not opened: {refused}");
+                    crate::logbook::breadcrumb("open", &line);
+                    panel::flash(&app, &line);
+                    return Err(CmdError::Internal(line));
+                }
+            }
         }
         ScriptAction::Settings(page) => crate::settings_window::open_tab(&app, Some(&page))?,
         // Unknown ids are ignored; the scheduler picks the tick up within a second.
@@ -518,7 +582,20 @@ pub fn script_action(app: AppHandle, action: crate::scripts::ScriptAction) -> Cm
 }
 
 #[tauri::command]
-pub fn get_clips(state: State<'_, AppState>) -> CmdResult<Vec<crate::clipboard::Clip>> {
+pub fn get_clips(
+    state: State<'_, AppState>,
+    current_only: Option<bool>,
+) -> CmdResult<Vec<crate::clipboard::Clip>> {
+    if current_only == Some(true) {
+        return Ok(crate::clipboard::read_if_recordable()
+            .map(|content| crate::clipboard::Clip {
+                id: 0,
+                content,
+                ts: crate::frecency::now_secs(),
+            })
+            .into_iter()
+            .collect());
+    }
     let db = state.db.lock().unwrap();
     crate::clipboard::history(&db)
 }
@@ -529,6 +606,9 @@ pub fn get_clips(state: State<'_, AppState>) -> CmdResult<Vec<crate::clipboard::
 pub fn copy_clip(app: AppHandle, state: State<'_, AppState>, content: String) -> CmdResult<()> {
     panel::hide(&app);
     crate::clipboard::set_string(&content);
+    if !state.config.read().unwrap().clipboard_history {
+        return Ok(());
+    }
     // Bump it to the top of history immediately rather than waiting for the poller.
     let db = state.db.lock().unwrap();
     crate::clipboard::record(&db, &content, crate::frecency::now_secs())
@@ -587,7 +667,7 @@ pub fn add_quicklink(
     if name.trim().is_empty() {
         return Err(CmdError::Internal("quicklink needs a name".into()));
     }
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    if !is_http_url(&url) {
         return Err(CmdError::Internal(format!("refusing non-http url: {url}")));
     }
     panel::hide(&app);
@@ -621,9 +701,58 @@ pub fn add_quicklink(
 }
 
 /// Settings window save: validate by type, write pretty JSON; the watcher hot-applies.
+/// Granted to the settings window only (capabilities/settings.json).
 #[tauri::command]
 pub fn write_config(config: Config) -> CmdResult<()> {
     crate::config::save(&config)
+}
+
+/// What a panel write did. Mirrors `PanelWrite` in src/lib/config-write.ts.
+#[derive(Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PanelWrite {
+    /// The config now on disk: the file plus the keys the panel may set.
+    pub config: Config,
+    /// Set when this write turned the agents monitor on, which registers the Claude
+    /// hook (Settings → Agents does the same with `hooks_install`).
+    pub hooks: Option<crate::hooks::HooksStatus>,
+    /// Why that registration failed; the config was written all the same.
+    pub hooks_error: Option<String>,
+}
+
+/// The launcher panel's config writer (DECISIONS 2026-11-30): the theme panel, the
+/// light/dark policy and first-launch setup. It takes a whole config but keeps only
+/// the keys those screens own (`config::panel_merge`); anything else needs the
+/// settings window's `write_config`.
+#[tauri::command]
+pub async fn panel_write_config(config: Config) -> CmdResult<PanelWrite> {
+    let path = crate::config::config_path();
+    let raw = std::fs::read_to_string(&path)?;
+    let monitored = |c: &Config| c.agents.monitor;
+    let was = serde_json::from_str::<Config>(&raw)
+        .map(|c| monitored(&c))
+        .unwrap_or(false);
+    // A parse error refuses: never write defaults over a hand-edited file.
+    let next = crate::config::panel_merge(&raw, &config).map_err(|e| {
+        CmdError::Internal(format!(
+            "{} is not valid JSON, nothing written: {e}",
+            path.display()
+        ))
+    })?;
+    crate::config::save(&next)?;
+    let (hooks, hooks_error) = if monitored(&next) && !was {
+        match crate::hooks::install() {
+            Ok(status) => (Some(status), None),
+            Err(e) => (None, Some(e.to_string())),
+        }
+    } else {
+        (None, None)
+    };
+    Ok(PanelWrite {
+        config: next,
+        hooks,
+        hooks_error,
+    })
 }
 
 /// Open scuttler's editable surfaces from settings: the config file (default editor),
@@ -632,32 +761,42 @@ pub fn write_config(config: Config) -> CmdResult<()> {
 /// arbitrary path across IPC.
 #[tauri::command]
 pub fn open_path(target: String) -> CmdResult<()> {
-    let path = match target.as_str() {
-        "config" => crate::config::config_path(),
+    let mut open = std::process::Command::new("open");
+    match open_target(&target)? {
+        OpenTarget::TextFile(path) => open.arg("-t").arg(path),
+        OpenTarget::Dir(dir) => {
+            std::fs::create_dir_all(&dir)?;
+            open.arg(dir)
+        }
+        OpenTarget::File(path) => open.arg(path),
+        OpenTarget::Link(link) => open.arg(link),
+    };
+    open.spawn()?;
+    Ok(())
+}
+
+/// What an `open_path` target names. A closed table: the IPC argument picks a
+/// row, it never becomes a path itself.
+#[derive(Debug, PartialEq, Eq)]
+enum OpenTarget {
+    /// Opened with its default app.
+    File(std::path::PathBuf),
+    /// Opened in the default text editor (`open -t`).
+    TextFile(std::path::PathBuf),
+    /// Created when missing, then shown in Finder.
+    Dir(std::path::PathBuf),
+    /// A System Settings deep link.
+    Link(String),
+}
+
+fn open_target(target: &str) -> CmdResult<OpenTarget> {
+    Ok(match target {
+        "config" => OpenTarget::File(crate::config::config_path()),
         // The unmanaged aerospace.toml (Settings → Desktop "edit"): in a text editor.
-        "aerospace-toml" => {
-            let path = crate::desktop::aerospace_toml_path();
-            std::process::Command::new("open")
-                .arg("-t")
-                .arg(path)
-                .spawn()?;
-            return Ok(());
-        }
-        "scripts" => {
-            let dir = crate::scripts::scripts_dir();
-            std::fs::create_dir_all(&dir)?;
-            dir
-        }
-        "widgets" => {
-            let dir = crate::widgets::widgets_dir();
-            std::fs::create_dir_all(&dir)?;
-            dir
-        }
-        "plugins" => {
-            let dir = crate::plugins::plugins_dir();
-            std::fs::create_dir_all(&dir)?;
-            dir
-        }
+        "aerospace-toml" => OpenTarget::TextFile(crate::desktop::aerospace_toml_path()),
+        "scripts" => OpenTarget::Dir(crate::scripts::scripts_dir()),
+        "widgets" => OpenTarget::Dir(crate::widgets::widgets_dir()),
+        "plugins" => OpenTarget::Dir(crate::plugins::plugins_dir()),
         // The same curated pane table the launcher indexes — one source of truth
         // for deep links, even for a one-off caller like the bar.
         "battery-settings" | "wifi-settings" => {
@@ -669,18 +808,16 @@ pub fn open_path(target: String) -> CmdResult<()> {
             crate::settings_panes::SETTINGS_PANES
                 .iter()
                 .find(|(name, _)| *name == pane)
-                .map(|(_, id)| std::path::PathBuf::from(crate::settings_panes::deep_link(id)))
+                .map(|(_, id)| OpenTarget::Link(crate::settings_panes::deep_link(id)))
                 .ok_or_else(|| CmdError::Internal(format!("no {pane} settings pane")))?
         }
         // Focus mode wallpaper asks the user to grant this (invariant 1, DECISIONS
         // 2026-11-23); the pane is where they do it.
-        "full-disk-access" => std::path::PathBuf::from(
-            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles",
+        "full-disk-access" => OpenTarget::Link(
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_AllFiles".into(),
         ),
         other => return Err(CmdError::Internal(format!("unknown open target: {other}"))),
-    };
-    std::process::Command::new("open").arg(path).spawn()?;
-    Ok(())
+    })
 }
 
 /// Open (or focus) the settings window.
@@ -731,6 +868,8 @@ pub fn widget_tick(id: String) {
 /// declares `secret` — plain settings go through `config.widgets`. With
 /// `service`, the key belongs to that configured service (its type declares
 /// it) and is stored under `widget/<id>/<service>/<KEY>` (DECISIONS 2026-11-27).
+/// Plugins use it the same way: their services share `config.widgetServices`
+/// (DECISIONS 2026-11-30).
 #[tauri::command]
 pub fn widget_secret_set(
     id: String,
@@ -837,7 +976,7 @@ pub fn delete_clip(state: State<'_, AppState>, id: i64) -> CmdResult<()> {
 /// URLs — this is not a general `open` proxy.
 #[tauri::command]
 pub fn open_url(app: AppHandle, url: String) -> CmdResult<()> {
-    if !url.starts_with("http://") && !url.starts_with("https://") {
+    if !is_http_url(&url) {
         return Err(CmdError::Internal(format!("refusing non-http url: {url}")));
     }
     panel::hide(&app);
@@ -942,4 +1081,98 @@ pub fn plugin_restart(app: AppHandle, id: String) -> CmdResult<()> {
 #[tauri::command]
 pub fn plugin_permission_fix(id: String, name: String) -> CmdResult<String> {
     crate::plugins::permission_fix(&id, &name).map_err(CmdError::Internal)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::indexer::ItemKind;
+
+    fn item(name: &str) -> IndexItem {
+        IndexItem {
+            id: format!("/Applications/{name}.app"),
+            name: name.into(),
+            kind: ItemKind::App,
+            path: format!("/Applications/{name}.app"),
+            hint: String::new(),
+            icon: None,
+            aliases: Vec::new(),
+            keywords: Vec::new(),
+            browser: None,
+        }
+    }
+
+    #[test]
+    fn find_by_name_prefers_exact_over_prefix() {
+        use crate::indexer::find_by_name;
+        let index = vec![item("Codex"), item("Code"), item("Calendar")];
+        assert_eq!(
+            find_by_name(&index, "code").map(|i| i.name.as_str()),
+            Some("Code")
+        );
+        assert_eq!(
+            find_by_name(&index, "CODE").map(|i| i.name.as_str()),
+            Some("Code")
+        );
+        // No exact match: the first prefix hit, in index order.
+        assert_eq!(
+            find_by_name(&index, "cal").map(|i| i.name.as_str()),
+            Some("Calendar")
+        );
+        assert_eq!(
+            find_by_name(&index, "cod").map(|i| i.name.as_str()),
+            Some("Codex")
+        );
+        assert!(find_by_name(&index, "zed").is_none());
+    }
+
+    #[test]
+    fn only_web_urls_reach_open() {
+        assert!(is_http_url("https://scuttler.app"));
+        assert!(is_http_url("http://localhost:3000"));
+        for bad in [
+            "file:///etc/passwd",
+            "/Applications/Terminal.app",
+            "javascript:alert(1)",
+            "x-apple.systempreferences:com.apple.preference.security",
+            "ftp://x",
+            "-a Terminal",
+            " https://leading-space",
+            "",
+        ] {
+            assert!(!is_http_url(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn open_target_is_a_closed_table() {
+        assert!(matches!(open_target("config"), Ok(OpenTarget::File(_))));
+        assert!(matches!(
+            open_target("aerospace-toml"),
+            Ok(OpenTarget::TextFile(_))
+        ));
+        for dir in ["scripts", "widgets", "plugins"] {
+            assert!(matches!(open_target(dir), Ok(OpenTarget::Dir(_))), "{dir}");
+        }
+        for link in ["battery-settings", "wifi-settings", "full-disk-access"] {
+            match open_target(link) {
+                Ok(OpenTarget::Link(l)) => {
+                    assert!(l.starts_with("x-apple.systempreferences:"), "{l}")
+                }
+                other => panic!("{link}: {other:?}"),
+            }
+        }
+        // Anything else is refused, paths and URLs included: the argument is a
+        // key, never a destination.
+        for bad in [
+            "",
+            "/Applications/Terminal.app",
+            "../config",
+            "~/.ssh",
+            "https://example.com",
+            "Config",
+        ] {
+            assert!(open_target(bad).is_err(), "{bad}");
+        }
+    }
 }

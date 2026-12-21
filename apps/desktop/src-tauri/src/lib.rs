@@ -1,6 +1,4 @@
-// tauri-nspanel's event macro grammar requires an explicit `-> ()`; the lint can't be
-// scoped to the macro invocation, so it's allowed crate-wide.
-#![allow(clippy::unused_unit)]
+#![allow(clippy::unused_unit)] // tauri-nspanel's event macro needs an explicit `-> ()`; unscopable, so crate-wide
 
 use std::{
     path::PathBuf,
@@ -13,6 +11,7 @@ use tauri_plugin_global_shortcut::ShortcutState;
 
 mod activation;
 mod agents;
+mod app_bundles;
 mod appearance;
 mod ask;
 mod audio;
@@ -46,6 +45,7 @@ mod localauth;
 mod logbook;
 mod login_item;
 mod loupe;
+mod open_target;
 mod panel;
 mod permissions;
 mod plugins;
@@ -53,6 +53,7 @@ mod power;
 mod rename;
 mod rules;
 mod runtime;
+mod scratchpad;
 mod screens;
 mod screenshots;
 mod scripts;
@@ -63,11 +64,15 @@ mod setup;
 mod shortcut;
 mod sleep_override;
 mod sudoers;
+mod superseded;
+#[cfg(test)]
+mod surface_tests;
 mod sysread;
 mod system_commands;
 mod terminal;
 mod theme;
 mod theme_editors;
+mod timing;
 mod tray;
 mod updates;
 mod usage;
@@ -108,6 +113,8 @@ pub struct AppState {
     pub scripts: RwLock<Vec<scripts::ScriptInfo>>,
     pub summon: RwLock<tauri_plugin_global_shortcut::Shortcut>,
     pub custom_shortcuts: RwLock<Vec<shortcut::CustomShortcut>>,
+    /// The scratchpad's own hotkey; None until the user records one.
+    pub scratchpad_hotkey: RwLock<Option<tauri_plugin_global_shortcut::Shortcut>>,
 }
 
 pub fn run() {
@@ -173,6 +180,10 @@ pub fn run() {
             commands::audio_set_muted,
             commands::audio_set_default,
             commands::resize_panel,
+            commands::scratchpad_list,
+            commands::scratchpad_write,
+            commands::scratchpad_rename,
+            commands::scratchpad_delete,
             commands::reindex,
             commands::execute,
             commands::run_bang,
@@ -190,6 +201,7 @@ pub fn run() {
             commands::reveal_item,
             commands::delete_clip,
             commands::write_config,
+            commands::panel_write_config,
             commands::open_settings,
             commands::open_panel,
             commands::list_screenshots,
@@ -236,6 +248,7 @@ pub fn run() {
                 scripts: RwLock::new(Vec::new()),
                 summon: RwLock::new("Alt+Space".parse().expect("default hotkey parses")),
                 custom_shortcuts: RwLock::new(Vec::new()),
+                scratchpad_hotkey: RwLock::new(None),
             });
 
             panel::init(app.handle())?;
@@ -259,7 +272,7 @@ pub fn run() {
             selfupdate::configure(&cfg.updates);
             // We are running: whatever the last self-update staged can go.
             selfupdate::cleanup();
-            agents::start();
+            updates::configure(!cfg.plugins.disabled.iter().any(|id| id == "updates"));
             if cfg.agents.monitor {
                 // Keep the Claude hook adapter installed at its stable path and
                 // mend our own stale registrations (hooks.rs); adds nothing.
@@ -271,10 +284,7 @@ pub fn run() {
             scripts::start(app.handle().clone());
             // Plugins run bar or no bar: their panels live in the launcher too.
             plugins::start(app.handle().clone(), &cfg.plugins.disabled);
-            // Warms the updates cache; the `updates` plugin ships on
-            // (DECISIONS 2026-09-04), so the panel isn't empty on first open.
-            updates::start();
-            clipboard::watch(app.handle().clone());
+            clipboard::configure(app.handle(), cfg.clipboard_history);
             config::watch(app.handle().clone());
             apply_launch_at_login(app.handle(), cfg.launch_at_login);
             setup::boot(app.handle(), cfg.machine.enabled);
@@ -282,6 +292,9 @@ pub fn run() {
             appearance::configure(cfg.focus_wallpaper.enabled);
             appearance::watch(app.handle().clone());
             user_themes::watch(app.handle().clone());
+
+            // Opt-in summon timing (SCUTTLER_TIMING); registers nothing when off.
+            timing::start(app.handle());
 
             // §7 budget: cold start → hotkey registered < 1s.
             eprintln!(

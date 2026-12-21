@@ -89,16 +89,20 @@ it in `docs/DECISIONS.md`.
    `NSWorkspace`, which asks nothing.
    Root, once, by the user's own hand: one rule allowing exactly `pmset -a
 disablesleep 0|1`, so `awake` can switch macOS sleep off while a hold is armed, and
-   `upgrade|update` on scuttler's root-owned copy of mas
-   (`/usr/local/libexec/scuttler/mas`, never a user-writable path: sudo checks the
-   path, not its owner), so the updates panel can upgrade App Store apps after the
-   system approval sheet (Touch ID, Apple Watch or password, `localauth.rs`). The rule
+   `upgrade|update`, plus `install|get|uninstall` of exactly one App Store id (nine
+   or ten digits, no options, so never `uninstall --all`), on scuttler's root-owned
+   copy of mas (`/usr/local/libexec/scuttler/mas`, never a user-writable path: sudo
+   checks the path, not its owner), so the updates panel can upgrade App Store apps,
+   and replace one a newer app has superseded (install the new id, confirm it, then
+   uninstall the old), after the system approval sheet (Touch ID, Apple Watch or
+   password, `localauth.rs`). A rule written before 2026-12-03 keeps upgrading; a
+   superseded row asks for admin once more to widen it. The rule
    is written from a click through the system admin dialog, one Mac password typed into
    Apple's dialog (`authorization.rs`, `sudoers.rs`: a constant `/bin/bash -p` script under
    `env -i`, absolute paths, nothing user-owned runs as root), or by `scuttler sudoers
 on` in a terminal; the text is identical either way. The app only runs `sudo -n` — it
    never asks; panel children find a `sudo -n` shim first on PATH for the same reason
-   (DECISIONS 2026-10-01, 2026-11-06, 2026-11-07, 2026-11-08).
+   (DECISIONS 2026-10-01, 2026-11-06, 2026-11-07, 2026-11-08, 2026-12-03).
 2. **Network is allowed; telemetry is not.** The desktop app may talk to the network
    wherever a feature needs it (retired the zero-network invariant, DECISIONS
    2026-09-04). Fetches are fail-visible, cached, and off the hot path. What stays
@@ -109,7 +113,10 @@ on` in a terminal; the text is identical either way. The app only runs `sudo -n`
 3. **A deliberate IPC surface.** Every Tauri command is thin, typed, and recorded in
    DECISIONS when added; the count is a liability to be justified, not a handful — a
    command that could be an event, a field on an existing snapshot, or a plugin
-   `host.send` message should be that instead (84 registered, DECISIONS 2026-11-23).
+   `host.send` message should be that instead (89 registered, DECISIONS 2026-12-15).
+   Each window is granted only the commands it calls (`src-tauri/permissions/`,
+   `capabilities/`): a new command needs a grant, and one that changes consent,
+   installs, removes or stores a secret is the settings window's alone.
 4. **Prefix dispatch is general.** `!` is mode dispatch via first-char lookup, not a special
    case — scripts join the same grammar.
 5. **The matcher stays pure.** Fuzzy matching/ranking are I/O-free functions in
@@ -229,6 +236,7 @@ Same spirit as the TypeScript rules: strict, minimal, boring.
 | `scripts/dev-install.sh [--build]`          | Run a working-tree build: swap into `/Applications` and relaunch, quietly (no Finder)  |
 | `scripts/release.sh X.Y.Z`                  | The only way to release (see `docs/RELEASING.md`)                                      |
 | `scripts/mem.sh [--watch\|--receipt]`       | Resident memory of the app and its helpers; `--receipt` is the budget number           |
+| `scripts/timing.sh [--record\|--off]`       | Summon, keystroke and Enter p50/p95 from an opt-in `SCUTTLER_TIMING=1` run             |
 
 Local ports: the panel's Vite dev server binds **1420** (HMR 1421), fixed by Tauri (`devUrl`, `strictPort`); the site uses Next's default **3000**. Only one scuttler dev stack runs per machine (the app is a singleton), so no offset.
 

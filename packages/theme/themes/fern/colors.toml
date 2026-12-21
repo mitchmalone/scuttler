@@ -1,0 +1,42 @@
+# Fern — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for health and wellness.
+# Background, surface and text are the card's. Primary is `green`, the accent and the
+# sigil. The card accent (#93e9c0) is 1.3:1 on this ground, so it is only ever a fill:
+# the selection, as printed. The card gives five colours: the other ANSI hues, the
+# brights, selection and muted are scuttler's, each at 4.5:1 or better on the background
+# (yellow and orange 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#0b7a52"
+selection = "#c0f0d8"
+muted = "#828f87"
+
+background = "#edf6ef"
+dark_background = "#e2ebe4"
+darker_background = "#d7e1d9"
+lighter_background = "#fbfefb"
+
+foreground = "#0d1f16"
+dark_foreground = "#64726a"
+light_foreground = "#3a4a41"
+bright_foreground = "#0d1f16"
+
+red = "#c0392f"
+yellow = "#8f7500"
+orange = "#b85c0a"
+green = "#0b7a52"
+cyan = "#0e7a84"
+blue = "#2563a8"
+magenta = "#9c3f86"
+brown = "#6f5330"
+
+bright_red = "#c9554c"
+bright_yellow = "#9f8824"
+bright_green = "#2d8d6a"
+bright_cyan = "#308d95"
+bright_blue = "#4479b4"
+bright_magenta = "#aa5a97"
+
+[launcher]
+border = "#c9d4cc"
+selected = "rgba(147, 233, 192, 0.26)"

@@ -1,25 +1,30 @@
-import type { BarWidget } from '@scuttler/tui'
 import type { PluginPermission, PluginState } from '@scuttler/tui/plugins'
 import { invoke } from '@tauri-apps/api/core'
+import { ChevronRight } from 'lucide-react'
 import { useState } from 'react'
 
 import { pluginModuleId } from '../../lib/config'
 import { usePlugins } from '../../plugins/use-plugins'
 import { pageDef } from '../pages'
+import { pluginAsWidget } from '../plugin-widget'
 import type { PageProps } from '../types'
 import { Block, Note, Page, Section, Toggle } from '../ui'
+import { configureSummary } from '../widget-services'
+import { ConfigureScreen } from './ConfigureScreen'
 import { PAGE_ICONS } from './icons'
-import { WidgetPrereqs, WidgetSettings } from './widget-kit'
 
 /**
  * Settings → Plugins (docs/PLUGINS.md): what's installed — bundled and user —
  * how each is doing (service, build, last state), on/off, restart, install
- * from a git URL, remove. Settings/prereqs render through the widget kit: a
- * plugin declares them the same way a widget does.
+ * from a git URL, remove. The inventory; each plugin's permissions, settings,
+ * services and prerequisites live on its own configure screen, the one
+ * widgets use (ConfigureScreen, DECISIONS 2026-11-30): a plugin declares them
+ * the same way a widget does.
  */
 export function PluginsPage({ config, set }: PageProps) {
   const def = pageDef('plugins')
   const plugins = usePlugins(2000)
+  const [configuring, setConfiguring] = useState<string | null>(null)
   const [url, setUrl] = useState('')
   const [busy, setBusy] = useState(false)
   const [note, setNote] = useState<string | null>(null)
@@ -50,6 +55,30 @@ export function PluginsPage({ config, set }: PageProps) {
     const disabled = config.plugins.disabled.filter((id) => id !== p.id)
     if (!on) disabled.push(p.id)
     set('plugins', { ...config.plugins, disabled })
+  }
+
+  const open = plugins.find((p) => p.id === configuring)
+  if (open) {
+    return (
+      <ConfigureScreen
+        kind="plugin"
+        widget={pluginAsWidget(open)}
+        status={pluginStatus(open, now)}
+        description={open.description || undefined}
+        extra={
+          open.permissions?.length ? (
+            <Section title="Permissions">
+              <div className="entry">
+                <PluginPermissions plugin={open} />
+              </div>
+            </Section>
+          ) : null
+        }
+        config={config}
+        set={set}
+        onBack={() => setConfiguring(null)}
+      />
+    )
   }
 
   return (
@@ -96,6 +125,14 @@ export function PluginsPage({ config, set }: PageProps) {
                   {pluginStatus(p, now)}
                 </span>
               </div>
+              <button
+                type="button"
+                className="btn pri"
+                onClick={() => setConfiguring(p.id)}
+              >
+                configure
+                <ChevronRight size={12} strokeWidth={1.8} aria-hidden />
+              </button>
               {!p.firstParty && (
                 <button
                   type="button"
@@ -117,10 +154,7 @@ export function PluginsPage({ config, set }: PageProps) {
                 </button>
               )}
             </div>
-            {p.description && <p className="entry-desc">{p.description}</p>}
-            <PluginPermissions plugin={p} />
-            <WidgetPrereqs widget={asWidget(p)} />
-            <WidgetSettings widget={asWidget(p)} config={config} set={set} />
+            <p className="entry-desc">{pluginSummary(p, config)}</p>
           </div>
         ))}
       </Section>
@@ -231,22 +265,15 @@ function PluginPermissions({ plugin }: { plugin: PluginState }) {
   )
 }
 
-/** The plugin in the widget row's shape, for the shared settings/prereq UI. */
-function asWidget(p: PluginState): BarWidget {
-  return {
-    id: p.id,
-    name: p.name,
-    zone: p.zone,
-    icon: p.icon,
-    view: null,
-    error: p.error,
-    lastOk: p.lastOk,
-    updatedAt: p.updatedAt,
-    settings: p.settings,
-    auth: p.auth,
-    requires: p.requires,
-    needs: p.needs,
-  }
+/** The inventory line: what it is, what it asks macOS for (named before it
+ * is enabled, so the ask is never a surprise), then what its configure
+ * screen holds. */
+function pluginSummary(p: PluginState, config: PageProps['config']): string {
+  const uses = p.permissions?.length
+    ? `uses ${p.permissions.map((perm) => perm.label).join(', ')}`
+    : null
+  const summary = configureSummary(p, config.widgetServices?.[p.id] ?? [])
+  return [p.description, uses, summary].filter(Boolean).join(' · ')
 }
 
 /** "running · 3m ago" / "build failed · …" / "off" for the list. */

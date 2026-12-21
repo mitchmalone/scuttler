@@ -1,0 +1,38 @@
+# Cherry — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for games and sports.
+# Background, surface and text are the card's. Primary is `red` and the accent; the card
+# accent is `bright_magenta` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background.
+mode = "dark"
+
+accent = "#ff3355"
+selection = "#4a141e"
+muted = "#6f6266"
+
+background = "#170b0f"
+lighter_background = "#27141b"
+
+foreground = "#fff0f3"
+dark_foreground = "#97898c"
+light_foreground = "#d1c2c5"
+bright_foreground = "#fff0f3"
+
+red = "#ff3355"
+yellow = "#ffc857"
+orange = "#ff8a4c"
+green = "#7bd88f"
+cyan = "#5fd0c5"
+blue = "#6fa8ff"
+magenta = "#ff8fb0"
+brown = "#914d3e"
+
+bright_red = "#ff5c77"
+bright_yellow = "#ffd379"
+bright_green = "#95e0a5"
+bright_cyan = "#7fd9d1"
+bright_blue = "#8cb9ff"
+bright_magenta = "#ffb3bf"
+
+[launcher]
+sigil = "#ffb3bf"

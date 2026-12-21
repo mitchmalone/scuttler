@@ -1,6 +1,6 @@
 import type { Row } from '@scuttler/core/rows'
 import type React from 'react'
-import type { ReactNode, Ref } from 'react'
+import { Fragment, type ReactNode, type Ref } from 'react'
 
 import { AskPinned, AskSurface, type AskTurn } from './ask'
 
@@ -56,8 +56,10 @@ export function launcherPrompt({
 /**
  * The launcher prompt: input row, then whichever body the mode calls for —
  * the confirmation toast, a `?` conversation, the ask/bang hint row, the
- * result list, or the empty line. Pure presentation: the app owns grammar,
- * rows, keys and every IPC call, and hands the outcome in as props.
+ * result list (a row's `section` draws a header line above its run, as the
+ * empty prompt's suggestions do), or the empty line. Pure presentation: the
+ * app owns grammar, rows, keys and every IPC call, and hands the outcome in
+ * as props.
  * Styles: `@scuttler/tui/launcher.css` (its class names are the launcher
  * window's own, so only consumers that render a launcher import it).
  */
@@ -164,27 +166,31 @@ export function Launcher({
       ) : rows.length > 0 ? (
         <ul className="results">
           {rows.map((row, i) => (
-            <li
-              key={row.key}
-              className={`row result ${i === selected ? 'selected' : ''}`}
-              onMouseDown={(e) => onRowMouseDown?.(row, e)}
-            >
-              {renderIcon(row)}
-              <span className="name">
-                {row.title.split('').map((ch, j) => (
-                  <span
-                    key={j}
-                    className={row.positions.includes(j) ? 'hit' : ''}
-                  >
-                    {ch}
-                  </span>
-                ))}
-              </span>
-              <span className="hint">
-                {i < 8 ? <kbd>⌘{i + 1}</kbd> : null}
-                {altHeld && row.alt ? `⌥⏎ ${row.alt.label}` : row.hint}
-              </span>
-            </li>
+            <Fragment key={row.key}>
+              {row.section && row.section !== rows[i - 1]?.section ? (
+                <li className="row section">{row.section}</li>
+              ) : null}
+              <li
+                className={`row result ${i === selected ? 'selected' : ''}`}
+                onMouseDown={(e) => onRowMouseDown?.(row, e)}
+              >
+                {renderIcon(row)}
+                <span className="name">
+                  {row.title.split('').map((ch, j) => (
+                    <span
+                      key={j}
+                      className={row.positions.includes(j) ? 'hit' : ''}
+                    >
+                      {ch}
+                    </span>
+                  ))}
+                </span>
+                <span className="hint">
+                  {i < 8 ? <kbd>⌘{i + 1}</kbd> : null}
+                  {altHeld && row.alt ? `⌥⏎ ${row.alt.label}` : row.hint}
+                </span>
+              </li>
+            </Fragment>
           ))}
         </ul>
       ) : value ? (

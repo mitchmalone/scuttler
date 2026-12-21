@@ -120,6 +120,13 @@ wallpaper) can't be bound yet.
 
 ## Install
 
+**Upgrading from 0.7.0 through 0.9.0?** Those builds reject valid in-app updates.
+Quit scuttler and upgrade once with
+`brew upgrade --cask --greedy mitchmalone/tap/scuttler` if Homebrew installed it.
+For a direct download, replace the app in Applications with the copy from the
+[latest dmg](https://github.com/mitchmalone/scuttler/releases/latest).
+Reopen scuttler. From 0.9.1 onward, use `updates ⏎` again.
+
 ```sh
 curl -fsSL https://www.scuttler.app/install | sh
 ```
@@ -146,7 +153,7 @@ hooks, history and the login item migrate on first launch; nothing to do. Two th
 one-time pick again after the rename, because they are named by the user's own tools: the
 Claude Code theme (`custom:scuttler`) and the root rule (allow admin again, from the App
 Store row or Settings → Machine; it removes the old one and covers the sleep switch and
-App Store updates). Signed releases: [docs/RELEASING.md](docs/RELEASING.md).
+App Store updates and replacements). Signed releases: [docs/RELEASING.md](docs/RELEASING.md).
 
 ## Themes
 

@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 
 import {
   addService,
+  configureSummary,
   nextServiceId,
   nextServiceLabel,
   serviceMissing,
@@ -67,5 +68,31 @@ describe('widget services', () => {
       ]),
     ).toEqual([])
     expect(serviceMissing(undefined, svc, [])).toEqual([])
+  })
+})
+
+describe('configureSummary', () => {
+  const setting = { key: 'A', label: 'A' }
+  it('counts plain settings when nothing declares services', () => {
+    expect(configureSummary({}, [])).toBe('nothing to configure')
+    expect(configureSummary({ settings: [setting] }, [])).toBe('1 setting')
+    expect(
+      configureSummary({ settings: [setting, { ...setting, key: 'B' }] }, []),
+    ).toBe('2 settings')
+  })
+
+  it('names the services when the manifest declares them', () => {
+    expect(configureSummary({ services: [DAGU] }, [])).toBe('no services yet')
+    expect(
+      configureSummary({ services: [DAGU], settings: [setting] }, [
+        { id: 'dagu', type: 'dagu', label: 'Home', values: {} },
+        { id: 'dagu-2', type: 'dagu', label: '', values: {} },
+      ]),
+    ).toBe('2 services: Home, dagu')
+    expect(
+      configureSummary({ services: [DAGU] }, [
+        { id: 'dagu', type: 'dagu', label: 'Dagu', values: {} },
+      ]),
+    ).toBe('1 service: Dagu')
   })
 })

@@ -39,6 +39,37 @@ export function LauncherPage({ config, set }: PageProps) {
         </Row>
       </Section>
 
+      <Section title="Clipboard">
+        <Row
+          label="Record clipboard history"
+          cfg="clipboardHistory"
+          hint="Keep up to 200 text copies locally. Pausing keeps saved entries. Type clip clear to erase them. Clipboard links still read the current copy on Enter."
+        >
+          <Toggle
+            label="Record clipboard history"
+            checked={config.clipboardHistory}
+            onChange={(on) => set('clipboardHistory', on)}
+          />
+        </Row>
+      </Section>
+
+      <Section title="Scratchpad">
+        <Row
+          label="Scratchpad hotkey"
+          cfg="scratchpad.hotkey"
+          hint="Optional. Opens the scratchpad from anywhere, and hides it again. With none set, type scratchpad in the prompt. Click, then press a key combo; Backspace clears it."
+        >
+          <HotkeyRecorder
+            value={config.scratchpad?.hotkey ?? ''}
+            clearable
+            placeholder="none"
+            onChange={(accel) =>
+              accel !== config.hotkey && set('scratchpad', { hotkey: accel })
+            }
+          />
+        </Row>
+      </Section>
+
       <Section title="Prompt">
         <Row
           label="Prompt sigil"

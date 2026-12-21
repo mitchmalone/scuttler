@@ -57,3 +57,197 @@ body {
   min-height: 0;
   outline: none;
 }
+
+/* ---- Scratchpad (panels/ScratchpadPanel.tsx): pad tabs, one pane, key hints.
+ * The wide tenant; App.tsx gives it 860 x 600. ---- */
+
+.scratchpad {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  outline: none;
+  font-size: 14px;
+  color: var(--fg);
+}
+
+.scratchpad-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  height: 44px;
+  padding: 0 8px;
+  flex-shrink: 0;
+  border-bottom: 1px solid var(--border);
+  font-size: 13px;
+}
+
+.scratchpad-tab,
+.scratchpad-view {
+  font: inherit;
+  color: var(--dim);
+  background: none;
+  border: none;
+  padding: 6px 8px;
+  cursor: pointer;
+  display: inline-flex;
+  gap: 8px;
+  min-width: 0;
+}
+
+.scratchpad-tab.selected {
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.scratchpad-tab.selected .scratchpad-tab-n,
+.scratchpad-view.on {
+  color: var(--accent);
+}
+
+.scratchpad-tab-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  max-width: 180px;
+}
+
+.scratchpad-rename {
+  font: inherit;
+  font-weight: 700;
+  color: var(--fg);
+  background: var(--selected);
+  border: none;
+  outline: none;
+  padding: 6px 8px;
+  width: 180px;
+  caret-color: var(--sigil);
+}
+
+.scratchpad-gap {
+  flex: 1;
+}
+
+.scratchpad-view {
+  font-size: 12px;
+}
+
+.scratchpad-editor {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+}
+
+/* The tint sits under a see-through textarea: the two must wrap identically, so
+ * every text metric lives here and nowhere else. */
+.scratchpad-layer {
+  position: absolute;
+  inset: 0;
+  margin: 0;
+  padding: 14px 16px;
+  border: none;
+  font: inherit;
+  font-size: 14px;
+  line-height: 22px;
+  letter-spacing: 0;
+  tab-size: 2;
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+  word-break: normal;
+}
+
+.scratchpad-tint {
+  overflow: hidden;
+  color: var(--fg);
+  pointer-events: none;
+}
+
+.scratchpad-text {
+  width: 100%;
+  height: 100%;
+  resize: none;
+  outline: none;
+  background: transparent;
+  color: transparent;
+  caret-color: var(--sigil);
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+
+.scratchpad-text::placeholder {
+  color: var(--dim);
+  opacity: 0.55;
+}
+
+.sp-heading {
+  color: var(--accent);
+}
+
+.sp-quote,
+.sp-fence,
+.sp-done {
+  color: var(--dim);
+}
+
+.sp-code {
+  color: var(--bang);
+}
+
+.scratchpad-preview {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 14px 18px;
+  line-height: 22px;
+}
+
+.scratchpad-preview .md-h {
+  margin: 12px 0 6px;
+}
+
+.scratchpad-preview .md-h:first-child {
+  margin-top: 0;
+}
+
+.scratchpad-preview .md-h1 {
+  font-size: 19px;
+}
+
+.scratchpad-preview .md-h2 {
+  font-size: 16px;
+}
+
+.scratchpad-preview code {
+  background: var(--surface);
+  color: var(--bang);
+  padding: 1px 6px;
+}
+
+.scratchpad-preview .md-code {
+  border-radius: 0;
+  border-color: var(--border);
+  background: none;
+  font-size: 13px;
+}
+
+.scratchpad-preview .md-box {
+  cursor: pointer;
+}
+
+.scratchpad-empty {
+  color: var(--dim);
+  font-style: italic;
+}
+
+.scratchpad-foot {
+  flex-shrink: 0;
+  border-top: 1px solid var(--border);
+  padding: 6px 10px;
+  font-size: 12px;
+}
+
+.scratchpad-error {
+  display: block;
+  padding: 4px 6px;
+  color: var(--danger);
+}

@@ -1,6 +1,7 @@
 /**
  * Markdown-lite for the ? answer surface: the subset Claude answers actually use —
- * bold, italic, inline code, fenced code, headings, lists. Pure and dependency-free;
+ * bold, italic, inline code, fenced code, headings, lists, task items, quotes (the
+ * last two for the scratchpad's preview). Pure and dependency-free;
  * parsing is separate from rendering so it's testable. Tolerates streaming: an
  * unterminated fence renders as code rather than leaking backticks.
  */
@@ -16,10 +17,23 @@ export type Block =
   | { kind: 'code'; lang: string; text: string }
   | { kind: 'heading'; level: number; spans: Span[] }
   | { kind: 'bullet'; indent: number; spans: Span[] }
+  /** A `- [ ]` / `- [x]` item. `line` is its 0-based line in the source, so a
+   * click on the rendered box can flip that line (scratchpad.ts `toggleTask`). */
+  | {
+      kind: 'task'
+      indent: number
+      checked: boolean
+      line: number
+      spans: Span[]
+    }
+  | { kind: 'quote'; spans: Span[] }
   | { kind: 'numbered'; marker: string; spans: Span[] }
   | { kind: 'para'; spans: Span[] }
 
 const INLINE = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*\s][^*]*\*)/g
+
+/** A task list line: indent, the box's mark, the text. Shared with scratchpad.ts. */
+export const TASK = /^(\s*)[-*]\s+\[([ xX])\]\s+(.*)$/
 
 export function parseSpans(text: string): Span[] {
   const spans: Span[] = []
@@ -66,6 +80,24 @@ export function parseMarkdownLite(text: string): Block[] {
         level: (heading[1] ?? '').length,
         spans: parseSpans(heading[2] ?? ''),
       })
+      i++
+      continue
+    }
+    const task = TASK.exec(line)
+    if (task) {
+      blocks.push({
+        kind: 'task',
+        indent: Math.floor((task[1] ?? '').length / 2),
+        checked: task[2] !== ' ',
+        line: i,
+        spans: parseSpans(task[3] ?? ''),
+      })
+      i++
+      continue
+    }
+    const quote = /^>\s?(.*)$/.exec(line)
+    if (quote) {
+      blocks.push({ kind: 'quote', spans: parseSpans(quote[1] ?? '') })
       i++
       continue
     }

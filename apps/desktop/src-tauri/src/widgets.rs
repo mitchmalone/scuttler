@@ -273,6 +273,10 @@ pub struct WidgetView {
     /// Cell tone: ok | warn | error | muted | accent; none = plain foreground.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tone: Option<String>,
+    /// The thing the widget watches is working (downloads running): the bar
+    /// sets the glyph moving. Off when absent.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub busy: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub click: Option<ScriptAction>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -433,11 +437,19 @@ pub fn parse_manifest(json: &str) -> Result<WidgetManifest, String> {
         m.zone = default_zone();
     }
     validate_settings(&mut m.settings)?;
-    if m.services.len() > MAX_SERVICE_TYPES {
+    validate_service_types(&mut m.services)?;
+    Ok(m)
+}
+
+/// A manifest's `services` (widgets and plugins alike): a bounded count,
+/// file-safe unique type words, a name for each (the type when none is
+/// given), and each type's settings held to the manifest settings' rules.
+pub(crate) fn validate_service_types(services: &mut [WidgetServiceType]) -> Result<(), String> {
+    if services.len() > MAX_SERVICE_TYPES {
         return Err(format!("too many service types (max {MAX_SERVICE_TYPES})"));
     }
     let mut kinds = std::collections::HashSet::new();
-    for svc in &mut m.services {
+    for svc in services {
         if !valid_id(&svc.kind) {
             return Err(format!("bad service type {:?}", svc.kind));
         }
@@ -449,7 +461,7 @@ pub fn parse_manifest(json: &str) -> Result<WidgetManifest, String> {
         }
         validate_settings(&mut svc.settings)?;
     }
-    Ok(m)
+    Ok(())
 }
 
 /// One list of declared settings: a bounded count, env-name keys, no
@@ -575,8 +587,10 @@ pub fn resolve_services(
     out
 }
 
-/// `SCUTTLER_SERVICES` for one tick: the complete services as a JSON array.
-fn services_env(app: &AppHandle, id: &str, types: &[WidgetServiceType]) -> String {
+/// `SCUTTLER_SERVICES` for one tick (or a plugin service's start): the
+/// complete services as a JSON array. Instances are keyed by the widget or
+/// plugin id in `config.widgetServices`.
+pub(crate) fn services_env(app: &AppHandle, id: &str, types: &[WidgetServiceType]) -> String {
     let instances = app
         .try_state::<crate::AppState>()
         .and_then(|s| {
@@ -595,23 +609,25 @@ fn services_env(app: &AppHandle, id: &str, types: &[WidgetServiceType]) -> Strin
 /// Whether `id` has a configured service `service` whose type declares `key`
 /// as a secret — the only service secrets the secret-set command writes.
 pub fn service_declares_secret(id: &str, service: &WidgetService, key: &str) -> bool {
-    WIDGETS
+    service_type(id, &service.kind)
+        .is_some_and(|t| t.settings.iter().any(|s| s.secret && s.key == key))
+}
+
+/// The declared service type `kind` of widget or plugin `id`: a widget's
+/// manifest first, then a plugin's (the two share ids in config).
+fn service_type(id: &str, kind: &str) -> Option<WidgetServiceType> {
+    let widget = WIDGETS
         .lock()
         .unwrap()
         .iter()
         .find(|e| e.state.id == id)
-        .and_then(|e| e.manifest.services.iter().find(|t| t.kind == service.kind))
-        .is_some_and(|t| t.settings.iter().any(|s| s.secret && s.key == key))
+        .and_then(|e| e.manifest.services.iter().find(|t| t.kind == kind).cloned());
+    widget.or_else(|| crate::plugins::service_type(id, kind))
 }
 
 /// The service's secret keys that currently have a Keychain value.
 pub fn service_secret_keys_present(id: &str, service: &WidgetService) -> Vec<String> {
-    let keys: Vec<String> = WIDGETS
-        .lock()
-        .unwrap()
-        .iter()
-        .find(|e| e.state.id == id)
-        .and_then(|e| e.manifest.services.iter().find(|t| t.kind == service.kind))
+    let keys: Vec<String> = service_type(id, &service.kind)
         .map(|t| {
             t.settings
                 .iter()
@@ -651,6 +667,12 @@ pub fn parse_view(json: &str) -> Result<WidgetView, String> {
 
 // ---- running children ---------------------------------------------------
 
+/// A spawn failure that names what we tried to run: a bare "No such file or
+/// directory" doesn't say whether the widget or its runtime went missing.
+pub(crate) fn spawn_error(cmd: &Command, e: &std::io::Error) -> String {
+    format!("spawn failed: {}: {e}", cmd.get_program().to_string_lossy())
+}
+
 /// Run a child with a hard timeout. Ok(stdout) on exit 0; Err(reason) on
 /// non-zero exit (with a stderr tail), timeout, or spawn failure. Both pipes
 /// are drained on their own threads so a chatty child can't wedge on a full
@@ -661,7 +683,7 @@ pub(crate) fn run(cmd: &mut Command, timeout: Duration) -> Result<String, String
         .stderr(Stdio::piped())
         .stdin(Stdio::null())
         .spawn()
-        .map_err(|e| format!("spawn failed: {e}"))?;
+        .map_err(|e| spawn_error(cmd, &e))?;
     let out_h = drain(child.stdout.take());
     let err_h = drain(child.stderr.take());
     let started = Instant::now();
@@ -986,7 +1008,7 @@ fn run_auth(
         .stderr(Stdio::piped())
         .stdin(Stdio::null())
         .spawn()
-        .map_err(|e| format!("spawn failed: {e}"))?;
+        .map_err(|e| spawn_error(&cmd, &e))?;
     AUTH_RUNNING
         .lock()
         .unwrap()
@@ -1112,11 +1134,19 @@ fn safe_file_name(name: &str) -> Result<String, String> {
     Ok(name)
 }
 
-/// Fetch a widget's source over HTTPS. Only http(s) URLs; size-capped.
-fn download(url: &str) -> Result<(String, Vec<u8>), String> {
-    if !url.starts_with("https://") && !url.starts_with("http://") {
-        return Err("only http(s) URLs".into());
+/// A widget is code that runs as the user: fetched over `https://` only,
+/// never in the clear.
+fn check_https(url: &str) -> Result<(), String> {
+    if url.starts_with("https://") {
+        Ok(())
+    } else {
+        Err("only https:// URLs".into())
     }
+}
+
+/// Fetch a widget's source over HTTPS. Only https URLs; size-capped.
+fn download(url: &str) -> Result<(String, Vec<u8>), String> {
+    check_https(url)?;
     let name = safe_file_name(url.split(['?', '#']).next().unwrap_or(url))?;
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(5))
@@ -1507,6 +1537,16 @@ mod tests {
         assert!(safe_file_name(".hidden").is_err());
         assert!(safe_file_name("dir/").is_err());
         assert!(download("ftp://x/y").is_err());
+    }
+
+    #[test]
+    fn widget_downloads_are_https_only() {
+        assert!(check_https("https://example.com/w.py").is_ok());
+        // A widget is code that runs as the user: never fetched in the clear.
+        assert!(check_https("http://example.com/w.py").is_err());
+        assert!(check_https("ftp://example.com/w.py").is_err());
+        assert!(check_https("file:///tmp/w.py").is_err());
+        assert!(download("http://example.com/w.py").is_err());
     }
 
     #[test]

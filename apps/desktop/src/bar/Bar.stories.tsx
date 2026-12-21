@@ -16,6 +16,8 @@ import {
 import {
   BATTERY,
   WIFI,
+  arrWidget,
+  arrWidgetQuiet,
   awakeStatus,
   bigSession,
   held,
@@ -35,6 +37,12 @@ const FULL_LAYOUT: BarZones = {
     { id: 'plugin:updates', enabled: true },
     ...DEFAULT_BAR_LAYOUT.right,
   ],
+}
+
+/* The full layout with the arr reference widget at the head of the right. */
+const ARR_LAYOUT: BarZones = {
+  ...FULL_LAYOUT,
+  right: [{ id: 'widget:arr', enabled: true }, ...FULL_LAYOUT.right],
 }
 
 const config = (
@@ -247,6 +255,37 @@ export const barCardStories = defineStories('Bar hover cards (app)', [
   {
     name: 'widget card — GitHub Actions',
     render: () => strip({ hovered: 'widget:github-actions', room: 200 }),
+  },
+  {
+    name: 'widget card — arr, every section',
+    notes:
+      'The arr reference widget: an issue row, In flight with a 3px progress bar, Recently added, Coming up (dimmer dots), the footer. Long real titles fit the wider card.',
+    render: () => {
+      const snap = snapshot()
+      return strip({
+        snap: { ...snap, widgets: [...(snap.widgets ?? []), arrWidget()] },
+        cfg: config(ARR_LAYOUT),
+        hovered: 'widget:arr',
+        room: 420,
+      })
+    },
+  },
+  {
+    name: 'widget card — arr, one section',
+    notes:
+      'Nothing downloading, empty calendars: Recently added alone, opening straight under the header with no empty section labels.',
+    render: () => {
+      const snap = snapshot()
+      return strip({
+        snap: {
+          ...snap,
+          widgets: [...(snap.widgets ?? []), arrWidgetQuiet()],
+        },
+        cfg: config(ARR_LAYOUT),
+        hovered: 'widget:arr',
+        room: 240,
+      })
+    },
   },
   {
     name: 'plugin card — data-only plugin',

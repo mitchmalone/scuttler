@@ -55,13 +55,13 @@ The CLI targets the **standard** locations — `~/.zshrc`, `~/.p10k.zsh`,
 `defaults`, `~/.local/bin` — so every other tool keeps working with no knowledge of
 scuttler. Each owned path has exactly one mode, recorded in the manifest:
 
-| Mode               | For                                                                                                    | doctor / remove                                             |
-| ------------------ | ------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------- |
-| **symlink → base** | `~/.local/bin/scuttler` (`link`)                                                                       | Checks the link target; remove unlinks                      |
-| **generated**      | `.zshrc`, `.p10k.zsh`, Ghostty, tmux, `scuttler.gitconfig` — rendered from base ⊕ overlay              | Re-renders and diffs (hash in the manifest); remove deletes |
-| **adopted**        | A file that existed before scuttler wrote the same path                                                | Parked in `state/adopted/`; remove puts it back             |
-| **touched**        | A file that stays yours but carries one marker-bounded stanza of ours (`~/.config/git/config` include) | Hashes the block; remove strips it                          |
-| **root**           | The root-owned rule `/etc/sudoers.d/scuttler` and the mas copy it names (`sudoers on`)                 | Hash recorded (0444); remove sudo-deletes both              |
+| Mode               | For                                                                                                    | doctor / remove                                                                       |
+| ------------------ | ------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------- |
+| **symlink → base** | `~/.local/bin/scuttler` (`link`)                                                                       | Checks the link target; remove unlinks                                                |
+| **generated**      | `.zshrc`, `.p10k.zsh`, Ghostty, tmux, `scuttler.gitconfig` — rendered from base ⊕ overlay              | Re-renders and diffs (hash in the manifest); remove deletes, or moves aside if edited |
+| **adopted**        | A file that existed before scuttler wrote the same path                                                | Parked in `state/adopted/`; remove puts it back                                       |
+| **touched**        | A file that stays yours but carries one marker-bounded stanza of ours (`~/.config/git/config` include) | Hashes the block; remove strips it                                                    |
+| **root**           | The root-owned rule `/etc/sudoers.d/scuttler` and the mas copy it names (`sudoers on`)                 | Hash recorded (0444); remove sudo-deletes both                                        |
 
 Manifest line shape (one per path, tab-separated):
 
@@ -80,7 +80,12 @@ a hold is armed (DECISIONS 2026-10-01); and `upgrade`/`update` on
 `/usr/local/libexec/scuttler/mas`, a root-owned copy of the mas on this Mac that the
 same step makes, so the updates panel can upgrade App Store apps — mas 7 requires root —
 after the system approval sheet (Touch ID, Apple Watch or password; DECISIONS
-2026-11-06). The copy, not Homebrew's path: sudo checks the path, not its owner, and a
+2026-11-06); and `install`, `get` and `uninstall` on the same copy, each with exactly
+one App Store id (nine or ten digits, spelled `[0-9]…` rather than `*`, so no option
+such as `--all` or `--force` fits), so the panel can replace an app a newer one has
+superseded: install the new id, confirm it is there, then uninstall the old (DECISIONS
+2026-12-03). A rule written before that date still upgrades; `status` reports it as
+"differs", and allowing admin once more widens it. The copy, not Homebrew's path: sudo checks the path, not its owner, and a
 user-writable path in a NOPASSWD rule is root for anything running as you (DECISIONS
 2026-11-08). The app only ever runs `sudo -n`: without the rule it asks nothing, awake
 holds on power assertions alone and the App Store row says it needs admin once. The
@@ -96,16 +101,16 @@ mas and allow again: `status` reports a copy behind its source as "differs". `of
 Every verb is a walk over the manifest; every writing verb has a plan form that is the
 default, and `--apply` only ever follows a plan (`--yes` skips the one question).
 
-| Verb                 | What happens                                                                                                                                                                                                                                                                                                            |
-| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `doctor`             | Read-only. Defaults in check mode (drift per key), the shell files re-rendered and diffed, every manifest entry verified (link intact? hash equal? original still parked?). Exit 1 on any drift.                                                                                                                        |
-| `defaults [--apply]` | Plan: every `defaults` key the base ⊕ overlay declares, current → new. Apply: snapshot each unseen key, write, read back, restart the apps that cache them (Dock, Finder, SystemUIServer).                                                                                                                              |
-| `shell [--apply]`    | Plan: the generated files above, diffed. Apply: adopt what's there, write, record; clone the zsh plugins (p10k, autosuggestions, syntax-highlighting, history-substring-search, completions) under `~/.local/share/zsh/plugins`.                                                                                        |
-| `link` / `unlink`    | Put `scuttler` on PATH at `~/.local/bin/scuttler` (a symlink into the bundle; adopts anything foreign at that path), or take it off.                                                                                                                                                                                    |
-| `migrate`            | Run every base migration this machine has not yet run, in date order; the app runs this at startup when the rung is on (`setup::boot`). Format and rules: `packages/setup/migrations/README.md`.                                                                                                                        |
-| `sudoers on \| off`  | The root-owned rule and mas copy above; one password. `install`/`remove` are the root halves for a terminal; `record`/`forget` are the user halves the app calls after its own root step under the admin dialog; `status [--mas <path>] [--user <name>]` checks rule and copy.                                          |
-| `remove`             | The manifest in reverse: links unlinked, generated files deleted (noting any you edited since), adopted originals restored, touched stanzas stripped, the sudoers file removed; `defaults.before` restored (keys that had no value deleted); then the CLI's own records. Leaves the overlay — it's yours — and the app. |
-| `version`, `help`    |                                                                                                                                                                                                                                                                                                                         |
+| Verb                 | What happens                                                                                                                                                                                                                                                                                                                                                |
+| -------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `doctor`             | Read-only. Defaults in check mode (drift per key), the shell files re-rendered and diffed, every manifest entry verified (link intact? hash equal? original still parked?). Exit 1 on any drift.                                                                                                                                                            |
+| `defaults [--apply]` | Plan: every `defaults` key the base ⊕ overlay declares, current → new. Apply: snapshot each unseen key, write, read back, restart the apps that cache them (Dock, Finder, SystemUIServer).                                                                                                                                                                  |
+| `shell [--apply]`    | Plan: the generated files above, diffed. Apply: adopt what's there, write, record; clone the zsh plugins (p10k, autosuggestions, syntax-highlighting, history-substring-search, completions) under `~/.local/share/zsh/plugins`.                                                                                                                            |
+| `link` / `unlink`    | Put `scuttler` on PATH at `~/.local/bin/scuttler` (a symlink into the bundle; adopts anything foreign at that path), or take it off.                                                                                                                                                                                                                        |
+| `migrate`            | Run every base migration this machine has not yet run, in date order; the app runs this at startup when the rung is on (`setup::boot`). Format and rules: `packages/setup/migrations/README.md`.                                                                                                                                                            |
+| `sudoers on \| off`  | The root-owned rule and mas copy above; one password. `install`/`remove` are the root halves for a terminal; `record`/`forget` are the user halves the app calls after its own root step under the admin dialog; `status [--mas <path>] [--user <name>]` checks rule and copy.                                                                              |
+| `remove`             | The manifest in reverse: links unlinked, generated files deleted (one you edited since is moved aside to `<path>.scuttler-edited`), adopted originals restored, touched stanzas stripped, the sudoers file removed; `defaults.before` restored (keys that had no value deleted); then the CLI's own records. Leaves the overlay — it's yours — and the app. |
+| `version`, `help`    |                                                                                                                                                                                                                                                                                                                                                             |
 
 Settings → Machine drives `doctor`, `defaults`, `shell`, `link`, `migrate` and
 `sudoers` through `setup.rs` with the same arguments (`--apply --yes` after you have

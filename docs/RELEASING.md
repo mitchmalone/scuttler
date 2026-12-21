@@ -21,10 +21,44 @@ scripts/release.sh 0.4.0 --dry-run
 scripts/release.sh 0.4.0          # or --unsigned while the cert is pending
 ```
 
+Use `--background` on both commands to leave the working Mac alone. This
+requires signing and a published predecessor. The disk image uses a plain
+Applications link without a Finder layout. The script uploads a draft and
+dispatches `release-smoke.yml` on main. A hosted Mac tests the signed archive
+and an upgrade over the last published zip using disposable profiles. After
+the checks pass the script pushes the version commit and publishes the draft
+at that commit. A failed test leaves the draft unpublished for inspection.
+
+Before step 3, read the latest `audit` job in `verify.yml` on `main`. Advisories there are
+warning annotations on a green run, never a failure (DECISIONS 2026-11-30), so a release
+is the point where each one is fixed, or knowingly shipped with a line in the notes.
+
+### The perf receipts (step 1, before the notes are done)
+
+Taken on a release build installed in `/Applications` (`scripts/dev-install.sh --build`),
+the primary Mac, one display. The preflight refuses notes that still hold `_ ms` / `_ MB`.
+
+```sh
+scripts/mem.sh --receipt          # idle memory: reference config, a minute after launch
+
+scripts/timing.sh --record        # relaunch with SCUTTLER_TIMING=1, fresh log
+# ~30 summons with a few seconds hidden between, at least 5 after a minute or more
+# hidden (the cold row), a few queries typed, a few launches with Enter
+scripts/timing.sh                 # n / p50 / p95 / max: summon (warm, cold), keystroke, enter
+scripts/timing.sh --off           # relaunch without timing
+```
+
+The notes' table takes `p50 / p95` for summon (hotkey → first frame), keystroke
+(→ results painted) and enter (→ panel hidden), plus the cold summon p95 in the
+paragraph under it. Summon and enter cross the Rust/webview boundary on the wall clock
+and read to 1 ms. Timing is off in every normal launch: the variable lives only in the
+process `--record` started (DECISIONS 2026-11-30).
+
 ### Local half (`scripts/release.sh`) — every step fail-fast, nothing optional
 
 1. **Preflight** — tools present; repo clean and on `main`; `gh` authed; repo public; tag
-   free locally **and** on origin; notes file exists with real perf numbers; Developer ID +
+   free locally **and** on origin; notes file exists with real perf numbers, the receipt
+   under 120 MB and both memory-check rows present (below); Developer ID +
    notary profile in the keychain (unless `--unsigned`); the terminal may control Finder
    (the dmg layout drives it over AppleScript; JOURNAL 2026-10-20).
 2. **Gates** — `pnpm verify` (typecheck, lint, format, Vitest, `cargo test`, clippy
@@ -49,6 +83,22 @@ scripts/release.sh 0.4.0          # or --unsigned while the cert is pending
    the tag remotely, so the fan-out workflow fires with the release already published (no
    race).
 
+### Memory checks (the notes' perf receipts, enforced by preflight)
+
+Read before writing the notes; each is a row in the "Performance receipts" table, and a
+failed check stops the release until it is fixed or the notes say why it ships anyway.
+
+- **The receipt** — `scripts/mem.sh --receipt` on the release build under the reference
+  config (bar on, agents monitor off, no plugin services, Desktop rung off, one display),
+  a minute after launch. **Over 120 MB fails the release**; preflight refuses it.
+- **Uptime growth** — `scripts/mem.sh --webkit` on an instance up at least a day: the
+  app's "owned but unmapped" footprint (shared buffers the bar's WebContent no longer
+  maps; 4 GB after 20 h on 2026-11-05, JOURNAL). Single-digit MB passes; anything more
+  means the leak is back, and finding it is the release's work.
+- **Helper share** — the daily footprint's helpers line (plugin services and Bun) against
+  the app's own. When the helpers pass the app, lazy-loading plugin services and showing
+  each service's Bun cost in Settings stop being optional and become the next release.
+
 ### CI half (`.github/workflows/release.yml`, on tag `v*`)
 
 - **check** — notes exist without placeholders; `release.json` version matches the tag
@@ -65,7 +115,8 @@ scripts/release.sh 0.4.0          # or --unsigned while the cert is pending
   `secrets.MMCOM_DEPLOY_HOOK`.
 
 Each fan-out job no-ops with a `::notice` when its variable/secret isn't configured —
-honest skips, never silent failures. The website needs no fan-out job: Vercel deploys
+honest skips, never silent failures. Actions are pinned by commit SHA and repo variables
+reach scripts only through `env:` (DECISIONS 2026-11-30). The website needs no fan-out job: Vercel deploys
 `apps/www` on the release commit's push to main.
 
 Post-release (human): watch the fan-out run (`gh run watch`), update the backlog;
@@ -80,10 +131,11 @@ announcing anywhere is a deliberate, separate decision.
 | zip                       | GitHub Release                                                      | what the cask consumes; direct download                                     |
 | source                    | git clone + `pnpm --filter @scuttler/desktop tauri build`           | the committed                                                               |
 
-**In-app updates (DECISIONS 2026-09-16):** the `updates` plugin's `scuttler` source reads
-GitHub's `releases/latest` every 6 h and, on `↵`, installs the release zip after checking
-its sha256 against `SHA256SUMS` and its signature against the running app's team
-(`selfupdate.rs`). It therefore depends on every release carrying **the zip, `SHA256SUMS`,
+**In-app updates (DECISIONS 2026-09-16, hardened 2026-11-30):** the `updates` plugin's
+`scuttler` source reads GitHub's `releases/latest` every 6 h and, on `↵`, installs the
+release zip after checking its sha256 against `SHA256SUMS` and its signature against the
+running app's team (`selfupdate.rs`). Downloads come from GitHub hosts only, the zip is
+judged before it is expanded, and a Developer ID signature is required. It therefore depends on every release carrying **the zip, `SHA256SUMS`,
 and a Developer ID signature** — `release.sh` produces all three; an `--unsigned` release is
 never offered. Homebrew stays the advertised channel. **The cask must declare
 `auto_updates true`** (Homebrew's flag for an app that manages its own version) so `brew

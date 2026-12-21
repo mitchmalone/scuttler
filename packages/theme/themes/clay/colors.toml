@@ -1,0 +1,40 @@
+# Clay — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for shops and editorial.
+# Background, surface and text are the card's. Primary is `orange` and the accent; the
+# card accent is `green` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background (yellow and orange 3.2:1, brights 3:1).
+mode = "light"
+
+accent = "#c2410c"
+selection = "#efd5c5"
+muted = "#8f8a83"
+
+background = "#f7f1e8"
+dark_background = "#ece6dd"
+darker_background = "#e1dcd3"
+lighter_background = "#fffcf7"
+
+foreground = "#1e1a16"
+dark_foreground = "#726d68"
+light_foreground = "#494540"
+bright_foreground = "#1e1a16"
+
+red = "#b4233a"
+yellow = "#9a6b00"
+orange = "#c2410c"
+green = "#2f6e5e"
+cyan = "#1f788a"
+blue = "#2f5f9e"
+magenta = "#93407a"
+brown = "#7a4a2a"
+
+bright_red = "#bf4256"
+bright_yellow = "#a88024"
+bright_green = "#4c8275"
+bright_cyan = "#3e8b9a"
+bright_blue = "#4c75ac"
+bright_magenta = "#a25b8d"
+
+[launcher]
+border = "#d4cfc6"

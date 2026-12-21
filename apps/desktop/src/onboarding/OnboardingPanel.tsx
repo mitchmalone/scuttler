@@ -297,9 +297,9 @@ function Step(p: OnboardingPanelProps & { names: string[] }) {
           </div>
           <div className="ob-plate ob-h">Welcome aboard.</div>
           <p className="ob-plate ob-sub">
-            Five choices about your desktop, about a minute. Nothing changes
-            until the end, and you can run it again any time with <b>setup ⏎</b>
-            .
+            Five choices, about a minute. Run <b>setup ⏎</b> again any time.
+            Clipboard history keeps up to 200 text copies on this Mac. Pause it
+            in Settings → Launcher or erase it with <b>clip clear</b>.
           </p>
         </div>
       )

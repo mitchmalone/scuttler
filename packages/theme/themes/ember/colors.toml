@@ -1,0 +1,38 @@
+# Ember — after Polymet's "10 palettes to theme your next app"
+# (x.com/polymetai/status/2133610446536011896), the card for dashboards and dev tools.
+# Background, surface and text are the card's. Primary is `orange` and the accent; the
+# card accent is `yellow` and the sigil. The card gives five colours: the other ANSI
+# hues, the brights, selection and muted are scuttler's, each at 4.5:1 or better on the
+# background.
+mode = "dark"
+
+accent = "#ff6a1a"
+selection = "#48220e"
+muted = "#6c645f"
+
+background = "#140e0b"
+lighter_background = "#221813"
+
+foreground = "#fbf1e8"
+dark_foreground = "#938b85"
+light_foreground = "#cdc4bc"
+bright_foreground = "#fbf1e8"
+
+red = "#f0504a"
+yellow = "#ffc46b"
+orange = "#ff6a1a"
+green = "#9ccb5a"
+cyan = "#5fc9b0"
+blue = "#72a6e0"
+magenta = "#e57ba6"
+brown = "#8f522a"
+
+bright_red = "#f3736e"
+bright_yellow = "#ffd089"
+bright_green = "#b0d57b"
+bright_cyan = "#7fd4c0"
+bright_blue = "#8eb8e6"
+bright_magenta = "#ea95b8"
+
+[launcher]
+sigil = "#ffc46b"

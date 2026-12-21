@@ -54,9 +54,14 @@ export interface UpgradeBatch {
   startedAt?: number
 }
 
+/** What a job belongs to: a package manager, or `superseded`, the one
+ * job that replaces or removes a superseded app (superseded.rs). Never a
+ * row's source, so "upgrade everything" cannot reach it. */
+export type JobSource = SourceId | 'superseded'
+
 /** Mirrors `updates.rs`'s `UpgradeJob`: a source, or one package of it. */
 export interface UpgradeJob {
-  source: SourceId
+  source: JobSource
   item: string | null
   command: string
 }
@@ -64,7 +69,7 @@ export interface UpgradeJob {
 /** Mirrors `updates.rs`'s `UpgradeRun`. */
 export interface UpgradeRun {
   /** Source id (`all` only in reports older than 2026-10-31). */
-  source: SourceId | 'all'
+  source: JobSource | 'all'
   /** The package, when the job was one package rather than the source. */
   item?: string | null
   command: string
@@ -99,7 +104,193 @@ export interface UpdateSource {
   /** Homebrew only: formulae whose links point at a keg that was never
    * installed. Absent when there are none, and in reports before 2026-11-25. */
   broken?: BrokenFormula[]
+  /** Homebrew only: renamed formulae `brew outdated` won't look past until
+   * each is migrated. Absent when none, and in reports before 0.9.1. */
+  migrations?: Migration[]
+  /** App Store only: installed apps a newer app has replaced. Rows of their
+   * own; never in `items`, the count or "upgrade everything". Absent when
+   * none, and in reports before 2026-12-03. */
+  superseded?: Superseded[]
+  /** App Store only: why the look for superseded apps came up short. */
+  supersededError?: string
+  /** App Store only: whether the sudoers rule also allows replacing an app.
+   * `needsRule` under a rule written before 2026-12-03, while `admin` stays
+   * `ready`: updates upgrade as before, a superseded row asks once more. */
+  replaceAdmin?: AdminAccess
 }
+
+/** Mirrors `superseded.rs`'s `Superseded`: an installed app that a newer app
+ * (a new App Store id, or the App Store's Xcode for a beta) has replaced. */
+export interface Superseded {
+  /** Names the row in `{supersede: key}` and in the runner: "Pages 14.5". */
+  key: string
+  /** The old app's name. */
+  name: string
+  /** null when the old app is not from the App Store (Xcode-beta). */
+  oldId: number | null
+  oldVersion: string
+  newName: string
+  newId: number | null
+  newVersion: string
+  /** `switch`: install the new app, then uninstall the old one. `remove`:
+   * the new one is installed, uninstall the old. `trash`: not from the App
+   * Store, move it to the Trash; nothing to install. */
+  action: 'switch' | 'remove' | 'trash'
+  /** The replacement costs money: it is installed only if already bought. */
+  paid: boolean
+  path?: string | null
+  bundleId?: string | null
+  /** The old app was running at the last check or press: the row asks the
+   * user to quit it. scuttler never quits it. */
+  running: boolean
+  /** Reveal in Finder for beta apps only. */
+  command: string
+  /** Why the last move to the Trash failed. */
+  error?: string | null
+}
+
+/** What every switch row says: the two apps have different bundle ids
+ * (com.apple.iWork.Pages, com.apple.Pages), so settings start fresh. */
+export const SUPERSEDED_NOTE =
+  'preferences may not carry over, documents are unaffected'
+
+/** "Pages 16.0 replaces 14.5" / "Xcode 27.2 replaces Xcode-beta 27.0". */
+export function supersededTitle(s: Superseded): string {
+  const old = s.name === s.newName ? '' : `${s.name} `
+  return `${s.newName} ${s.newVersion} replaces ${old}${s.oldVersion}`
+}
+
+/** A superseded App Store row whose rule cannot replace apps yet: ↵ asks
+ * for admin first. The Trash needs no root, so never a `trash` row. */
+export const needsReplaceRule = (
+  source: UpdateSource,
+  s: Superseded,
+): boolean => s.action !== 'trash' && source.replaceAdmin !== 'ready'
+
+/** What ↵ on a superseded row sends: the one row, by key; behind the admin
+ * dialog first when the rule has to be widened. */
+export function supersedeMessage(
+  source: UpdateSource,
+  s: Superseded,
+): UpdatesMessage {
+  const supersede = { supersede: s.key }
+  return needsReplaceRule(source, s)
+    ? { sudoers: 'on', then: supersede }
+    : supersede
+}
+
+/** The row's one labelled action. */
+export function supersededAction(source: UpdateSource, s: Superseded): string {
+  if (needsReplaceRule(source, s)) return 'allow'
+  if (s.action === 'switch') return 'switch'
+  if (s.action === 'remove') return `remove ${s.oldVersion}`
+  return 'move to Trash'
+}
+
+const supersededRuns = (report: UpdatesReport, s: Superseded): UpgradeRun[] => {
+  const run = report.upgrade
+  return [...(report.recent ?? []), ...(run ? [run] : [])].filter(
+    (r) => r.source === 'superseded' && r.item === s.key,
+  )
+}
+
+/** Where a superseded row's own job stands. `done` only until the App Store
+ * is checked again: if the row is still there after that, the old app is. */
+export function supersededStatus(
+  report: UpdatesReport,
+  s: Superseded,
+): 'idle' | 'queued' | 'running' | 'done' | 'failed' {
+  const runs = supersededRuns(report, s)
+  if (runs.some((r) => r.finishedAt === 0)) return 'running'
+  if (report.queue?.some((j) => j.source === 'superseded' && j.item === s.key))
+    return 'queued'
+  const last = runs.sort((a, b) => b.finishedAt - a.finishedAt)[0]
+  if (!last || last.cancelled) return 'idle'
+  if (last.exitCode !== 0) return 'failed'
+  const checkedAt = report.sources.find((x) => x.id === 'mas')?.checkedAt ?? 0
+  return last.finishedAt >= checkedAt ? 'done' : 'idle'
+}
+
+/** The word a superseded row wears while the runner has it. */
+export function supersededStatusLabel(
+  s: Superseded,
+  status: ReturnType<typeof supersededStatus>,
+): string {
+  const removing = s.action !== 'switch'
+  switch (status) {
+    case 'queued':
+      return 'queued'
+    case 'running':
+      return removing ? 'removing…' : 'replacing…'
+    case 'done':
+      return removing ? 'removed' : 'replaced'
+    case 'failed':
+      return 'failed'
+    default:
+      return ''
+  }
+}
+
+/** The row's second line: what ↵ will do, or what stands in its way. */
+export function supersededDetail(
+  report: UpdatesReport,
+  source: UpdateSource,
+  s: Superseded,
+): { text: string; tone: 'normal' | 'error' } {
+  const old = `${s.name} ${s.oldVersion}`
+  if (supersededStatus(report, s) === 'failed') {
+    const last = supersededRuns(report, s).sort(
+      (a, b) => b.finishedAt - a.finishedAt,
+    )[0]
+    const why = (last && lastLine(last)) || 'failed'
+    return { text: `${why} · ${old} is still installed`, tone: 'error' }
+  }
+  if (s.error) return { text: s.error, tone: 'error' }
+  if (s.running) {
+    return { text: `${old} is open · quit it, then ↵ again`, tone: 'error' }
+  }
+  if (needsReplaceRule(source, s)) {
+    return {
+      text: 'needs admin once more, to replace apps · ↵ asks for your Mac password',
+      tone: 'normal',
+    }
+  }
+  if (s.action === 'trash') {
+    return {
+      text: `moves ${old} to the Trash · nothing to install`,
+      tone: 'normal',
+    }
+  }
+  if (s.action === 'remove') {
+    return {
+      text: `${s.newVersion} is installed; removes ${s.oldVersion} · ${SUPERSEDED_NOTE}`,
+      tone: 'normal',
+    }
+  }
+  if (s.paid) {
+    return {
+      text: `${s.newVersion} is a paid app: buy it in the App Store, then ↵ installs it and removes ${s.oldVersion}`,
+      tone: 'normal',
+    }
+  }
+  return {
+    text: `installs ${s.newVersion}, then removes ${s.oldVersion} · ${SUPERSEDED_NOTE}`,
+    tone: 'normal',
+  }
+}
+
+/** Mirrors `updates.rs`'s `Migration`: Homebrew renamed `from` to `to`. */
+export interface Migration {
+  from: string
+  to: string
+}
+
+/** The migrate row's title. */
+export const migrateTitle = (m: Migration) => `${m.from} was renamed to ${m.to}`
+
+/** The migrate row's detail line. */
+export const migrateDetail = () =>
+  'Homebrew checks nothing until it is migrated'
 
 /** Mirrors `brewlinks.rs`'s `BrokenFormula`. */
 export interface BrokenFormula {
@@ -214,8 +405,13 @@ export const DISMISS_HOURS = 24
 export const needsRule = (source: UpdateSource): boolean =>
   source.admin === 'needsRule'
 
-/** What `↵` on such a row sends: the rule, written behind the dialog. */
-export const ADMIN_RULE_MESSAGE: UpdatesMessage = { sudoers: 'on' }
+/** What `↵` on such a row sends: the rule, written behind the dialog, then
+ * the upgrade the press was for, so one press ends in the upgrade rather
+ * than a row whose button merely changed. */
+export const adminRuleMessage = (then: UpgradeMessage): UpdatesMessage => ({
+  sudoers: 'on',
+  then,
+})
 
 /** The band's words for a root source without its rule. */
 export const NEEDS_ADMIN_LINE =
@@ -252,12 +448,17 @@ export function approvalLine(
 }
 
 /** The `host.send` messages the panel speaks (`plugins.rs::native_send`). */
+/** An upgrade: a source, one package of it, or `all`. */
+export type UpgradeMessage = { upgrade: string; item?: string }
+
 export type UpdatesMessage =
-  | { upgrade: string; item?: string }
+  | UpgradeMessage
   | { dismiss: SourceId; item: string; hours: number }
   | { restore: SourceId; item: string }
-  | { sudoers: 'on' | 'off' }
+  | { sudoers: 'on' | 'off'; then?: UpgradeMessage | { supersede: string } }
+  | { supersede: string }
   | { repairLinks: LinkClass }
+  | { migrate: string }
 
 /** A source's dismissed packages, by name. */
 export function dismissedItems(source: UpdateSource): UpdateItem[] {
@@ -364,6 +565,18 @@ export function upgradeLine(
   nowSecs: number,
 ): string {
   const target = upgradeTarget(report, run)
+  if (run.source === 'superseded') {
+    // A switch is not an upgrade: its own words, the same shape.
+    if (run.finishedAt === 0) {
+      return `replacing ${target} · ${duration(nowSecs - run.startedAt)}`
+    }
+    if (run.cancelled) return `replacing ${target} cancelled`
+    if (run.exitCode === 0) {
+      return `${target} replaced · ${duration(run.finishedAt - run.startedAt)}`
+    }
+    const exit = run.exitCode == null ? 'killed' : `exit ${run.exitCode}`
+    return `replacing ${target} failed · ${exit}`
+  }
   if (run.finishedAt === 0) {
     return `upgrading ${target} · ${duration(nowSecs - run.startedAt)}`
   }
@@ -542,6 +755,12 @@ export const GROUP_CAP = 8
 /** A row in the panel's ledger: one list, every source in table order. */
 export type PanelRow =
   | {
+      /** A renamed Homebrew formula, above every package: ↵ migrates it. */
+      kind: 'migrate'
+      source: UpdateSource
+      migration: Migration
+    }
+  | {
       /** Broken Homebrew links, above every package: ↵ removes them. */
       kind: 'broken'
       source: UpdateSource
@@ -572,31 +791,54 @@ export type PanelRow =
       source: UpdateSource
       item: UpdateItem
     }
+  | {
+      /** A superseded app, after its source's group: one labelled ↵ of its
+       * own, never part of the group's or everything's upgrade. */
+      kind: 'superseded'
+      source: UpdateSource
+      entry: Superseded
+    }
+  | {
+      /** The look for superseded apps came up short. Not selectable. */
+      kind: 'supersededError'
+      source: UpdateSource
+      error: string
+    }
 
 export const rowSelectable = (row: PanelRow) =>
+  row.kind === 'migrate' ||
   row.kind === 'broken' ||
   row.kind === 'item' ||
   row.kind === 'more' ||
   row.kind === 'error' ||
-  row.kind === 'dismissed'
+  row.kind === 'dismissed' ||
+  row.kind === 'superseded'
 
 /**
  * The ledger: a band per source, then its packages (sorted by name, capped
  * at `GROUP_CAP` unless the source is in `expanded`), or one dim "up to
  * date" band for a clean source, or the band plus an error row for a source
  * whose check failed. A source's dismissed packages close its group as dim
- * rows, whatever else it shows.
+ * rows, whatever else it shows. Superseded apps follow their source as rows
+ * of their own, then a line for a look that failed.
  */
 export function ledgerRows(
   report: UpdatesReport,
   expanded: ReadonlySet<string> = new Set(),
 ): PanelRow[] {
   const rows: PanelRow[] = []
+  for (const source of report.sources) {
+    for (const migration of source.migrations ?? []) {
+      rows.push({ kind: 'migrate', source, migration })
+    }
+  }
   for (const group of brokenGroups(report)) {
     rows.push({ kind: 'broken', source: group.source, group })
   }
   for (const source of report.sources) {
-    if (source.error != null) {
+    if (source.error != null && source.migrations?.length) {
+      // The migrate rows above are the error, with a fix attached.
+    } else if (source.error != null) {
       rows.push({ kind: 'band', source })
       rows.push({ kind: 'error', source, error: source.error })
     } else if (source.items.length === 0) {
@@ -617,14 +859,27 @@ export function ledgerRows(
     for (const item of dismissedItems(source)) {
       rows.push({ kind: 'dismissed', source, item })
     }
+    for (const entry of source.superseded ?? []) {
+      rows.push({ kind: 'superseded', source, entry })
+    }
+    if (source.supersededError) {
+      rows.push({
+        kind: 'supersededError',
+        source,
+        error: source.supersededError,
+      })
+    }
   }
   return rows
 }
 
 /** The command a row would run — what `c` copies and `t` hands to the
  * terminal. */
-export function rowCommand(row: PanelRow): string {
+export function rowCommand(row: PanelRow): string | null {
   if (row.kind === 'broken') return brokenCommand(row.group)
+  if (row.kind === 'migrate') return `brew migrate ${row.migration.from}`
+  if (row.kind === 'superseded')
+    return row.entry.action === 'trash' ? row.entry.command : null
   return row.kind === 'item' || row.kind === 'dismissed'
     ? row.item.upgradeCommand
     : row.source.upgradeCommand
@@ -637,15 +892,21 @@ export function rowUpgradeMessage(row: PanelRow): UpdatesMessage | null {
   switch (row.kind) {
     case 'broken':
       return { repairLinks: row.group.class }
+    case 'migrate':
+      return { migrate: row.migration.from }
     case 'item':
-      if (needsRule(row.source)) return ADMIN_RULE_MESSAGE
+      if (needsRule(row.source))
+        return adminRuleMessage({ upgrade: row.source.id, item: row.item.name })
       return { upgrade: row.source.id, item: row.item.name }
     case 'band':
     case 'error':
-      if (needsRule(row.source)) return ADMIN_RULE_MESSAGE
+      if (needsRule(row.source))
+        return adminRuleMessage({ upgrade: row.source.id })
       return { upgrade: row.source.id }
     case 'dismissed':
       return { restore: row.source.id, item: row.item.name }
+    case 'superseded':
+      return supersedeMessage(row.source, row.entry)
     default:
       return null
   }

@@ -38,10 +38,18 @@ if (process.argv[2] === 'manifest') {
 }
 ```
 
-**Widgets are data, never code.** A widget prints JSON; scuttler renders it with one
-generic cell and card, in the theme, on every display. Nothing a widget says can put
-markup or script in the bar — which is also why the same widget renders identically on
-www.scuttler.app's demo.
+**A widget's output is data, never code.** A widget prints JSON; scuttler renders it
+with one generic cell and card, in the theme, on every display. Nothing a widget says
+can put markup or script in the bar — which is also why the same widget renders
+identically on www.scuttler.app's demo. The bar enforces it twice (DECISIONS
+2026-11-30): its window refuses inline script, remote script and any network request,
+and it can call no command that changes a setting. An `open` action, whose value is
+often built from what a server sent, takes an `http(s)` URL or a file or folder and
+nothing that runs: no app, no executable, no other URL scheme.
+
+**The widget file itself is a program.** Each tick runs it under your account with
+your files and your network, like any script you run. scuttler does not sandbox it.
+Read what you install; a widget from a URL is a download you chose to execute.
 
 ## The contract
 
@@ -105,7 +113,7 @@ Called every `interval` seconds (and on demand, below). Print the cell + card an
 ```
 
 Every field is optional; `{}` is a valid blank cell. The fields — `icon`, `label`,
-`tone`, `click`, `card`, `setup`, `hidden` — are the `WidgetView` defined in
+`tone`, `busy`, `click`, `card`, `setup`, `hidden` — are the `WidgetView` defined in
 [PLUGINS.md](PLUGINS.md) ("`WidgetView` — the generic cell and card").
 
 ## Settings and sign-in
@@ -140,7 +148,8 @@ secrets in the Keychain per service. Every tick gets `SCUTTLER_SERVICES`, a JSON
 the complete ones (`[{ "id", "type", "label", "settings": { KEY: value } }]`); a service
 missing a required value is left out, so the widget never sees it. Render one card
 section per service. `jobs.ts` and `arr.ts` are the worked examples (DECISIONS
-2026-11-27).
+2026-11-27). Plugins declare `services` the same way and share the configure screen
+([PLUGINS.md](PLUGINS.md#services), DECISIONS 2026-11-30).
 
 ## Refresh, failure, and the rules of the road
 
@@ -162,8 +171,12 @@ section per service. `jobs.ts` and `arr.ts` are the worked examples (DECISIONS
 - **Layout:** the widget appears in `bar.layout` as `widget:<id>`; toggle or move it in
   Settings → Bar. Removed widgets keep their slot in the layout, so a re-install lands
   where you left it.
-- **Runtime:** Bun is found on PATH, Homebrew, or `~/.bun`; Node on PATH, Homebrew,
-  Volta/fnm/nvm. Neither → the cell reads `needs bun — brew install oven-sh/bun/bun`.
+- **Runtime:** Bun is found on PATH, Homebrew, `~/.bun` or mise; Node on PATH, Homebrew,
+  Volta/fnm/nvm/mise. Anything else is found by asking your login shell for
+  `command -v bun`, so a version manager scuttler has never heard of still works.
+  The path is checked on every run and looked up again when it has gone, so upgrading
+  or moving a runtime needs no relaunch. Neither → the cell reads
+  `needs bun — brew install oven-sh/bun/bun`.
   Guard your entry point with `if (import.meta.main)` so the file also imports cleanly
   into a test (the reference widgets do; their `view()` halves are under Vitest).
 
@@ -180,12 +193,12 @@ section per service. `jobs.ts` and `arr.ts` are the worked examples (DECISIONS
 
 ## Reference widgets
 
-| Widget      | Source                           | Cadence | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| ----------- | -------------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `uptime.ts` | Uptime Kuma status page          | 2 min   | Arrow up/down, down-count label, a row per monitor with its 24 h uptime and latest ping (opens the site when the page shares its URL), grouped as the page is. Set `UPTIME_KUMA_URL` to the status page's address; required.                                                                                                                                                                                                                                                                                                           |
-| `jobs.ts`   | GitHub, Dagu, Vercel APIs        | 2 min   | Services: GitHub Actions (the latest run of every active workflow in your 10 most recently pushed repos plus pinned ones; `gh auth token` or a pasted token), Dagu (latest run per DAG from `/api/v1/dags` with an API key; suspended, never-run and hidden DAGs left out), Vercel (latest production deployment per project; the CLI's login, renewed by the CLI, or a pasted token). One section per service, every row, failing first; one service failing is a grey row in its section. `activity` icon, failing count across all. |
-| `trmnl.ts`  | TRMNL `/api/devices`             | 5 min   | Key via `TRMNL_API_KEY` or `secret shared/trmnl/api_key`; hidden without one.                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| `arr.ts`    | Radarr, Sonarr, Prowlarr, Bazarr | 1 min   | Each app is a service: a URL and an API key (Keychain), each app optional; health issues, low disks, disabled indexers, then downloads, then a row per app. Optional `PIPELINE_STATUS_URL` for a post-processing status file. Dim with the fix when nothing is set or every key is rejected.                                                                                                                                                                                                                                           |
+| Widget      | Source                           | Cadence | Notes                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| ----------- | -------------------------------- | ------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `uptime.ts` | Uptime Kuma status page          | 2 min   | Arrow up/down, down-count label, a row per monitor with its 24 h uptime and latest ping (opens the site when the page shares its URL), grouped as the page is. Set `UPTIME_KUMA_URL` to the status page's address; required.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `jobs.ts`   | GitHub, Dagu, Vercel APIs        | 1 min   | Services: GitHub Actions (the latest runs of active workflows among the first 100 workflows per repo, across the first 1,000 repos ordered by last push, excluding archived and hidden repos. Discovery runs every 15 minutes and retries incomplete scans on the next tick. All GitHub services share 24 request slots and use ETags to reuse unchanged results. Credentials come from `gh auth token` or a pasted token), Dagu (latest run per DAG from `/api/v1/dags` with an API key; suspended, never-run and hidden DAGs left out), Vercel (latest production deployment per project; the CLI's login, renewed by the CLI, or a pasted token). One section per service, failures first. The activity icon shows the failure count. Incomplete results turn it amber and a total outage turns it grey. Stale GitHub runs show the age of the last successful check when known and do not count toward current results. |
+| `trmnl.ts`  | TRMNL `/api/devices`             | 5 min   | Key via `TRMNL_API_KEY` or `secret shared/trmnl/api_key`; hidden without one.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| `arr.ts`    | Radarr, Sonarr, Prowlarr, Bazarr | 1 min   | Each app is a service: a URL and an API key (Keychain), each app optional; health issues, low disks, disabled indexers, then downloads, then a row per app. Optional `PIPELINE_STATUS_URL` for a post-processing status file. Dim with the fix when nothing is set or every key is rejected.                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 
 Install one: `cp apps/desktop/widgets/uptime.ts ~/.config/scuttler/widgets/` (or
 Settings → Widgets → add file) — then it's yours to edit in place.

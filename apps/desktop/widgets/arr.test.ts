@@ -446,6 +446,7 @@ describe('arr view', () => {
       label: null,
       click: { type: 'open', value: RADARR },
     })
+    expect(v.busy).toBe(false)
     expect(v.hidden).toBeUndefined()
     expect(v.card).toMatchObject({
       subtitle: 'all good',
@@ -513,8 +514,9 @@ describe('arr view', () => {
       ],
       NOW,
     )
-    // Downloading wins the cell's count; the subtitle says both.
-    expect(v).toMatchObject({ tone: 'accent', label: '1' })
+    // No count; a running download is the accent and the clap. The
+    // subtitle says how many.
+    expect(v).toMatchObject({ tone: 'accent', label: null, busy: true })
     expect(v.card?.subtitle).toMatch(/^1 downloading( · 1 new today)?$/)
     expect(v.card?.rows).toEqual([])
     expect(v.card?.sections?.map((s) => s.title)).toEqual([
@@ -561,6 +563,34 @@ describe('arr view', () => {
     })
   })
 
+  it('drops empty sections: recent imports only is a one-section card', () => {
+    // Mitch's real data on 2026-11-24: nothing downloading, both calendars
+    // empty. The card carries one titled section and no empty ones.
+    const v = toView(
+      [
+        up('radarr', RADARR, {
+          library: 5,
+          recent: [
+            {
+              app: 'radarr',
+              key: 'movie:2',
+              title: 'Shang-Chi and the Legend of the Ten Rings (2021)',
+              at: NOW - 2 * 60 * MIN,
+              badge: { text: '4K DV', tone: 'accent' },
+            },
+          ],
+        }),
+      ],
+      NOW,
+    )
+    expect(v.card?.rows).toEqual([])
+    expect(v.card?.sections?.map((s) => s.title)).toEqual(['Recently added'])
+    // A real title is under the cap, so it reaches the card whole.
+    expect(v.card?.sections?.[0]?.rows[0]?.text).toBe(
+      'Shang-Chi and the Legend of the Ten Rings (2021)',
+    )
+  })
+
   it('counts imports since midnight as new', () => {
     const midnight = new Date(NOW)
     midnight.setHours(0, 0, 0, 0)
@@ -573,11 +603,11 @@ describe('arr view', () => {
       ],
       NOW,
     )
-    expect(v).toMatchObject({ tone: 'accent', label: '1' })
+    expect(v).toMatchObject({ tone: 'ok', label: null })
     expect(v.card?.subtitle).toBe('1 new today')
   })
 
-  it('goes accent with a count while downloads are active', () => {
+  it('goes accent and claps, without a count, while downloads run', () => {
     const v = toView(
       [
         up('radarr', RADARR, {
@@ -589,7 +619,8 @@ describe('arr view', () => {
     expect(v).toMatchObject({
       icon: 'clapperboard',
       tone: 'accent',
-      label: '2',
+      label: null,
+      busy: true,
     })
     expect(v.card?.subtitle).toBe('2 downloading')
     expect(brief(v)).toEqual([
@@ -612,7 +643,7 @@ describe('arr view', () => {
     expect(v).toMatchObject({
       icon: 'clapperboard',
       tone: 'warn',
-      label: '1',
+      label: null,
       click: { type: 'open', value: SONARR },
     })
     expect(v.card?.subtitle).toBe('1 issue')
@@ -643,7 +674,7 @@ describe('arr view', () => {
     expect(v).toMatchObject({
       icon: 'triangle-alert',
       tone: 'error',
-      label: '1',
+      label: null,
     })
     expect(v.card?.subtitle).toBe('1 issue · 1 downloading')
     expect(brief(v)).toEqual([
@@ -673,7 +704,7 @@ describe('arr view', () => {
     expect(v).toMatchObject({
       icon: 'triangle-alert',
       tone: 'error',
-      label: '3',
+      label: null,
       click: { type: 'open', value: RADARR },
     })
     expect(v.setup).toBeUndefined()
@@ -715,7 +746,8 @@ describe('arr view', () => {
       [],
     )
     const v = toView([up('radarr', RADARR, { issues })], NOW)
-    expect(v).toMatchObject({ tone: 'error', label: '1' })
+    expect(v).toMatchObject({ tone: 'error', label: null })
+    expect(v.busy).toBeFalsy()
     expect(v.card?.rows?.[0]).toMatchObject({
       dot: 'error',
       text: '8 GB free on /movies',
@@ -792,7 +824,7 @@ describe('arr view', () => {
       ['In flight', 'd1'],
     ])
     expect(v.card?.hint).toBe('+5 more')
-    expect(v.label).toBe('12')
+    expect(v.label).toBeNull()
 
     // With room to spare, downloads still stop at five; the import follows.
     const few = toView([up('radarr', RADARR, { downloads, recent })], NOW)

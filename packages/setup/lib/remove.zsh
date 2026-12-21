@@ -1,7 +1,7 @@
 # remove.zsh — leave the machine the way it was found (docs/SETUP.md, "Reversal").
 #
-# The manifest in reverse: symlinks unlinked, generated files deleted, adopted
-# originals moved back, touched stanzas stripped. Then every defaults key back to its snapshot (a key
+# The manifest in reverse: symlinks unlinked, generated files deleted (moved
+# aside to <path>.scuttler-edited if edited since), adopted originals moved back, touched stanzas stripped. Then every defaults key back to its snapshot (a key
 # that had no value is deleted). Then the manifest, the snapshot and the
 # migrations record go. The overlay is never touched — it's yours — and the
 # app's own files in the state directory stay. Homebrew, the app and the base
@@ -28,7 +28,7 @@ sc_remove_run() {
 # cleared before the original goes back.
 _sc_remove_paths() {
   emulate -L zsh
-  local mode="$1" line parts m target source shown note
+  local mode="$1" line parts m target source shown aside
   local -a lines
   local -i i
   lines=("${(@f)$(sc_manifest_list)}")
@@ -47,8 +47,22 @@ _sc_remove_paths() {
       generated)
         if [[ -f "$target" && ! -L "$target" ]]; then
           (( SC_REMOVE_PATHS++, SC_REMOVE_CHANGED++ ))
-          note=''; [[ "$(sc_hash "$target")" == "$source" ]] || note=' (edited since scuttler wrote it)'
-          if [[ "$mode" == apply ]]; then rm -f "$target"; sc_ok "$shown: removed${note}"; else sc_log "$shown: remove${note}"; fi
+          if [[ "$(sc_hash "$target")" == "$source" ]]; then
+            if [[ "$mode" == apply ]]; then rm -f "$target"; sc_ok "$shown: removed"; else sc_log "$shown: remove"; fi
+          else
+            # Edited since scuttler wrote it: the edits are the user's, so the
+            # file moves aside, never deleted and never over an earlier copy.
+            aside="$(_sc_remove_aside_path "$target")"
+            if [[ "$mode" != apply ]]; then
+              sc_log "$shown: edited since scuttler wrote it, move to $(sc_tilde "$aside")"
+            elif mv -n "$target" "$aside" && [[ ! -e "$target" ]]; then
+              sc_ok "$shown: edited since scuttler wrote it, moved to $(sc_tilde "$aside")"
+            else
+              # Still at its path: keep the manifest line so a later remove retries.
+              sc_err "$shown: edited since scuttler wrote it and could not be moved aside, left in place"
+              continue
+            fi
+          fi
         fi ;;
       adopted)
         if [[ -L "$target" || -f "$target" ]]; then
@@ -88,6 +102,19 @@ _sc_remove_paths() {
     [[ "$mode" == apply ]] && sc_manifest_remove "$target"
   done
   return 0
+}
+
+# Where an edited generated file goes: beside it as <path>.scuttler-edited, or
+# .scuttler-edited.1, .2, ... when that is taken, so no earlier copy is overwritten.
+_sc_remove_aside_path() {
+  emulate -L zsh
+  local base="$1.scuttler-edited" p
+  local -i n=0
+  p="$base"
+  while [[ -e "$p" || -L "$p" ]]; do
+    (( n++ )); p="$base.$n"
+  done
+  print -r -- "$p"
 }
 
 # Every snapshotted key back to what it was. The snapshot holds `defaults read`

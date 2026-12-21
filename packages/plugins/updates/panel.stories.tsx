@@ -201,6 +201,121 @@ export const updatesPanelStories = defineStories('UpdatesPanel (plugin)', [
     },
   },
   {
+    name: 'superseded apps',
+    notes:
+      'A newer app under a new App Store id took the old one’s place, so no update ever arrives. Rows of their own after the App Store group, one labelled ↵ each, never part of "upgrade everything". Keynote: the new app is not installed (switch = install, confirm, then uninstall). Pages: both installed (remove the old one). Numbers: the old app is open, so the row asks to quit it. Xcode-beta: older than the App Store’s Xcode, nothing to install, it goes to the Trash.',
+    keys: '↵ switch / remove / move to Trash · c copy the manual command',
+    render: () => {
+      const r = idleUpdatesReportAt(nowSecs())
+      const app = {
+        paid: false,
+        running: false,
+        newName: '',
+        bundleId: null,
+        path: null,
+      }
+      return panel({
+        ...r,
+        sources: r.sources.map((s) =>
+          s.id === 'mas'
+            ? {
+                ...s,
+                replaceAdmin: 'ready' as const,
+                superseded: [
+                  {
+                    ...app,
+                    key: 'Keynote 14.5',
+                    name: 'Keynote',
+                    newName: 'Keynote',
+                    oldId: 409183694,
+                    oldVersion: '14.5',
+                    newId: 361285480,
+                    newVersion: '16.0',
+                    action: 'switch' as const,
+                    command:
+                      'sudo mas install 361285480 && sudo mas uninstall 409183694',
+                  },
+                  {
+                    ...app,
+                    key: 'Numbers 14.5',
+                    name: 'Numbers',
+                    newName: 'Numbers',
+                    oldId: 409203825,
+                    oldVersion: '14.5',
+                    newId: 361304891,
+                    newVersion: '16.0',
+                    action: 'remove' as const,
+                    running: true,
+                    command: 'sudo mas uninstall 409203825',
+                  },
+                  {
+                    ...app,
+                    key: 'Pages 14.5',
+                    name: 'Pages',
+                    newName: 'Pages',
+                    oldId: 409201541,
+                    oldVersion: '14.5',
+                    newId: 361309726,
+                    newVersion: '16.0',
+                    action: 'remove' as const,
+                    command: 'sudo mas uninstall 409201541',
+                  },
+                  {
+                    ...app,
+                    key: 'Xcode-beta 27.0',
+                    name: 'Xcode-beta',
+                    newName: 'Xcode',
+                    oldId: null,
+                    oldVersion: '27.0',
+                    newId: 497799835,
+                    newVersion: '27.2',
+                    action: 'trash' as const,
+                    command: "open -R '/Applications/Xcode-beta.app'",
+                  },
+                ],
+              }
+            : s,
+        ),
+      })
+    },
+  },
+  {
+    name: 'superseded apps: the rule predates replacing, and the lookup failed',
+    notes:
+      'A sudoers rule written before 2026-12-03 allows upgrades only: App Store updates run as before, and a superseded row asks for admin once more (the same dialog), then carries on. Below it, the App Store lookup that finds replacements not yet installed failed, and says so.',
+    keys: '↵ allow',
+    render: () => {
+      const r = idleUpdatesReportAt(nowSecs())
+      return panel({
+        ...r,
+        sources: r.sources.map((s) =>
+          s.id === 'mas'
+            ? {
+                ...s,
+                replaceAdmin: 'needsRule' as const,
+                supersededError: 'App Store lookup failed: HTTP 503',
+                superseded: [
+                  {
+                    key: 'Pages 14.5',
+                    name: 'Pages',
+                    newName: 'Pages',
+                    oldId: 409201541,
+                    oldVersion: '14.5',
+                    newId: 361309726,
+                    newVersion: '16.0',
+                    action: 'remove' as const,
+                    paid: false,
+                    running: false,
+                    command: 'sudo mas uninstall 409201541',
+                  },
+                ],
+              }
+            : s,
+        ),
+      })
+    },
+  },
+  {
     name: 'refreshing',
     render: () =>
       panel({ ...idleUpdatesReportAt(nowSecs()), refreshing: true }),

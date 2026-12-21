@@ -8,6 +8,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
 
+import { isLight, parseHex } from './color.ts'
 import { buildTokens, orderThemes } from './generate.ts'
 import { parseThemeFile, resolve } from './palette.ts'
 import { renderTheme } from './render.ts'
@@ -338,13 +339,166 @@ const ADDED_0_9: Record<string, ThemeTokens> = {
   },
 }
 
+/** Added in 0.9.1 (DECISIONS 2026-12-18): after Polymet's ten palette cards. Generated
+ * from their colors.toml; pinned here so a palette edit is deliberate. */
+const ADDED_0_9_1: Record<string, ThemeTokens> = {
+  abyss: {
+    bg: '#06111b',
+    surface: '#0e1d2b',
+    glass: 'rgba(6, 17, 27, 0.96)',
+    border: '#0c3949',
+    fg: '#e7f7fb',
+    dim: '#829096',
+    accent: '#22c7ee',
+    sigil: '#ff8a78',
+    bang: '#f5d76e',
+    selected: 'rgba(34, 199, 238, 0.14)',
+    warn: '#f5d76e',
+    danger: '#ff6b66',
+    good: '#5ee0a0',
+  },
+  bloom: {
+    bg: '#fff1f6',
+    surface: '#ffffff',
+    glass: 'rgba(255, 241, 246, 0.96)',
+    border: '#ddcdd3',
+    fg: '#2b0f1e',
+    dim: '#7f6973',
+    accent: '#d92a75',
+    sigil: '#d9650f',
+    bang: '#9e7700',
+    selected: 'rgba(255, 155, 66, 0.26)',
+    warn: '#9e7700',
+    danger: '#cc3322',
+    good: '#2e7e53',
+  },
+  cherry: {
+    bg: '#170b0f',
+    surface: '#27141b',
+    glass: 'rgba(23, 11, 15, 0.96)',
+    border: '#4a141e',
+    fg: '#fff0f3',
+    dim: '#97898c',
+    accent: '#ff3355',
+    sigil: '#ffb3bf',
+    bang: '#ffc857',
+    selected: 'rgba(255, 51, 85, 0.14)',
+    warn: '#ffc857',
+    danger: '#ff3355',
+    good: '#7bd88f',
+  },
+  clay: {
+    bg: '#f7f1e8',
+    surface: '#fffcf7',
+    glass: 'rgba(247, 241, 232, 0.96)',
+    border: '#d4cfc6',
+    fg: '#1e1a16',
+    dim: '#726d68',
+    accent: '#c2410c',
+    sigil: '#2f6e5e',
+    bang: '#9a6b00',
+    selected: 'rgba(194, 65, 12, 0.14)',
+    warn: '#9a6b00',
+    danger: '#b4233a',
+    good: '#2f6e5e',
+  },
+  dusk: {
+    bg: '#16112a',
+    surface: '#231b3f',
+    glass: 'rgba(22, 17, 42, 0.96)',
+    border: '#312759',
+    fg: '#f4efff',
+    dim: '#908b9f',
+    accent: '#9277ff',
+    sigil: '#ff7eb8',
+    bang: '#ffd479',
+    selected: 'rgba(146, 119, 255, 0.14)',
+    warn: '#ffd479',
+    danger: '#ff5f6d',
+    good: '#6ee7a8',
+  },
+  ember: {
+    bg: '#140e0b',
+    surface: '#221813',
+    glass: 'rgba(20, 14, 11, 0.96)',
+    border: '#48220e',
+    fg: '#fbf1e8',
+    dim: '#938b85',
+    accent: '#ff6a1a',
+    sigil: '#ffc46b',
+    bang: '#ffc46b',
+    selected: 'rgba(255, 106, 26, 0.14)',
+    warn: '#ffc46b',
+    danger: '#f0504a',
+    good: '#9ccb5a',
+  },
+  fern: {
+    bg: '#edf6ef',
+    surface: '#fbfefb',
+    glass: 'rgba(237, 246, 239, 0.96)',
+    border: '#c9d4cc',
+    fg: '#0d1f16',
+    dim: '#64726a',
+    accent: '#0b7a52',
+    sigil: '#0b7a52',
+    bang: '#8f7500',
+    selected: 'rgba(147, 233, 192, 0.26)',
+    warn: '#8f7500',
+    danger: '#c0392f',
+    good: '#0b7a52',
+  },
+  moss: {
+    bg: '#0f1511',
+    surface: '#1a231c',
+    glass: 'rgba(15, 21, 17, 0.96)',
+    border: '#304222',
+    fg: '#eef4ea',
+    dim: '#8a9088',
+    accent: '#a3e35f',
+    sigil: '#f2d366',
+    bang: '#f2d366',
+    selected: 'rgba(163, 227, 95, 0.14)',
+    warn: '#f2d366',
+    danger: '#ef6b5e',
+    good: '#a3e35f',
+  },
+  saffron: {
+    bg: '#fff8e5',
+    surface: '#fffdf7',
+    glass: 'rgba(255, 248, 229, 0.96)',
+    border: '#dcd5c3',
+    fg: '#221b0e',
+    dim: '#797263',
+    accent: '#2b3990',
+    sigil: '#b87f00',
+    bang: '#b87f00',
+    selected: 'rgba(236, 164, 0, 0.26)',
+    warn: '#b87f00',
+    danger: '#c2372b',
+    good: '#4e7d1e',
+  },
+  tide: {
+    bg: '#eef5f7',
+    surface: '#ffffff',
+    glass: 'rgba(238, 245, 247, 0.96)',
+    border: '#cad2d6',
+    fg: '#0d1b2a',
+    dim: '#66717b',
+    accent: '#1f5bd8',
+    sigil: '#1f7a78',
+    bang: '#9a7400',
+    selected: 'rgba(46, 196, 182, 0.26)',
+    warn: '#9a7400',
+    danger: '#c8324b',
+    good: '#1d7f49',
+  },
+}
+
 /** Every built-in, in generated order (house theme, originals, then a-z). */
 const EXPECTED: Record<string, ThemeTokens> = Object.fromEntries(
-  Object.keys({ ...CURRENT_TUI_THEMES, ...ADDED_0_9 })
-    .map(
-      (name) => [name, (CURRENT_TUI_THEMES[name] ?? ADDED_0_9[name])!] as const,
-    )
-    .sort(([a], [b]) => order(a) - order(b) || a.localeCompare(b)),
+  Object.entries({ ...CURRENT_TUI_THEMES, ...ADDED_0_9, ...ADDED_0_9_1 }).sort(
+    ([a], [b]) => order(a) - order(b) || a.localeCompare(b),
+  ),
 )
 
 function order(name: string): number {
@@ -400,6 +554,57 @@ describe('themes/*/colors.toml', () => {
     expect(orderThemes(sources).map((s) => s.name)).toEqual(
       Object.keys(EXPECTED),
     )
+  })
+})
+
+/** WCAG 2 contrast ratio of two `#rrggbb` colours. */
+function contrast(a: string, b: string): number {
+  const channel = (v: number) => {
+    const s = v / 255
+    return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4
+  }
+  const lum = (hex: string) => {
+    const { r, g, b: blue } = parseHex(hex)
+    return 0.2126 * channel(r) + 0.7152 * channel(g) + 0.0722 * channel(blue)
+  }
+  const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x) as [number, number]
+  return (hi + 0.05) / (lo + 0.05)
+}
+
+/** The card gives five colours and scuttler designs the rest, so the rest is held to a
+ * floor: anything drawn as text or a glyph is legible on the theme's own background. */
+describe('the 0.9.1 palettes are legible on their own background', () => {
+  const HUES = ['red', 'yellow', 'orange', 'green', 'cyan', 'blue', 'magenta']
+  const BRIGHTS = ['red', 'yellow', 'green', 'cyan', 'blue', 'magenta']
+
+  it.each(Object.keys(ADDED_0_9_1))('%s', (name) => {
+    const { palette, launcher } = parseThemeFile(load(name))
+    const c = resolve(palette)
+    const tokens = toTokens(c, launcher)
+    const on = (key: string) => contrast(c[key]!, c.background!)
+
+    expect(c.mode, 'mode agrees with the background').toBe(
+      isLight(c.background!) ? 'light' : 'dark',
+    )
+    expect(on('foreground'), 'foreground').toBeGreaterThanOrEqual(7)
+    expect(on('dark_foreground'), 'dark_foreground').toBeGreaterThanOrEqual(4.5)
+    for (const key of [...HUES, 'brown', 'muted', 'accent'])
+      expect(on(key), key).toBeGreaterThanOrEqual(3)
+    for (const key of BRIGHTS)
+      expect(on(`bright_${key}`), `bright_${key}`).toBeGreaterThanOrEqual(3)
+    for (const key of [
+      'accent',
+      'sigil',
+      'bang',
+      'warn',
+      'danger',
+      'good',
+    ] as const)
+      expect(contrast(tokens[key], tokens.bg), key).toBeGreaterThanOrEqual(3)
+    expect(
+      contrast(c.selection_foreground!, c.selection_background!),
+      'text on the selection',
+    ).toBeGreaterThanOrEqual(7)
   })
 })
 

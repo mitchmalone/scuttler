@@ -13,8 +13,16 @@ import { SEED_FRECENCY } from './launch-index'
  * @scuttler/core — these cover the fake index and the enter → toast reading.
  */
 describe('computeDemoRows', () => {
-  it('returns no rows for an empty query', () => {
-    expect(computeDemoRows('', SEED_FRECENCY)).toEqual([])
+  it('suggests the seeded launches on an empty query, never a command', () => {
+    const rows = computeDemoRows('', SEED_FRECENCY)
+    expect(rows.map((r) => r.key)).toEqual([
+      'app:ghostty',
+      'app:code',
+      'app:linear',
+      'app:notes',
+    ])
+    expect(rows.every((r) => r.section === 'suggestions')).toBe(true)
+    expect(computeDemoRows('', {})).toEqual([])
   })
 
   it('returns no rows in bang mode (the banner renders instead)', () => {

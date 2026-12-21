@@ -40,7 +40,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter};
 
-use crate::widgets::{WidgetAuth, WidgetRequire, WidgetSetting};
+use crate::widgets::{WidgetAuth, WidgetRequire, WidgetServiceType, WidgetSetting};
 
 // ---- the contract ------------------------------------------------------
 
@@ -98,6 +98,12 @@ pub struct PluginManifest {
     pub auth: Option<WidgetAuth>,
     #[serde(default)]
     pub requires: Vec<WidgetRequire>,
+    /// Kinds of service the user can add, several of a kind if they like —
+    /// the same shape and rules as a widget's (DECISIONS 2026-11-27,
+    /// 2026-11-30). Instances live in `config.widgetServices[<id>]` and reach
+    /// the service as `SCUTTLER_SERVICES`.
+    #[serde(default)]
+    pub services: Vec<WidgetServiceType>,
     /// Privacy classes the service touches (`bluetooth`, `camera`, …; see
     /// permissions.rs). Shown before enabling; checked and asked for before
     /// the service runs; a stale bundle without the usage string blocks it.
@@ -190,6 +196,8 @@ pub struct PluginState {
     pub requires: Vec<WidgetRequire>,
     /// Required settings currently unset; non-empty = not run, "needs setup".
     pub needs: Vec<String>,
+    /// Kinds of service the user can add (manifest `services`).
+    pub services: Vec<WidgetServiceType>,
     /// Declared privacy permissions with what macOS says about each; one not
     /// granted (and not merely unasked) keeps the service from running.
     #[serde(default)]
@@ -314,6 +322,35 @@ pub fn secret_keys_present(id: &str) -> Vec<String> {
     crate::widget_secrets::present(id, &keys)
 }
 
+/// The plugin's declared service type `kind`, for the service secret checks
+/// the widget commands share (widgets.rs `service_type`).
+pub fn service_type(id: &str, kind: &str) -> Option<WidgetServiceType> {
+    PLUGINS
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|e| e.state.id == id)
+        .and_then(|e| e.manifest.services.iter().find(|t| t.kind == kind).cloned())
+}
+
+/// The env a plugin's service runs with: its settings (and the required ones
+/// still unset), plus `SCUTTLER_SERVICES` when the manifest declares services.
+fn service_env(
+    app: &AppHandle,
+    id: &str,
+    settings: &[WidgetSetting],
+    services: &[WidgetServiceType],
+) -> (Vec<(String, String)>, Vec<String>) {
+    let (mut env, needs) = crate::widgets::settings_for(app, id, settings);
+    if !services.is_empty() {
+        env.push((
+            crate::widgets::SERVICES_ENV.into(),
+            crate::widgets::services_env(app, id, services),
+        ));
+    }
+    (env, needs)
+}
+
 pub fn has(id: &str) -> bool {
     PLUGINS.lock().unwrap().iter().any(|e| e.state.id == id)
 }
@@ -324,7 +361,7 @@ pub fn service_path(id: &str) -> Option<(PathBuf, Vec<WidgetSetting>)> {
         .lock()
         .unwrap()
         .iter()
-        .find(|e| e.state.id == id)
+        .find(|e| e.state.id == id && e.state.enabled)
         .and_then(|e| e.service.clone().map(|p| (p, e.manifest.settings.clone())))
 }
 
@@ -373,6 +410,7 @@ pub fn parse_manifest(json: &str) -> Result<PluginManifest, String> {
             return Err(format!("bad setting key {:?}", s.key));
         }
     }
+    crate::widgets::validate_service_types(&mut m.services)?;
     Ok(m)
 }
 
@@ -494,7 +532,8 @@ fn mode_for(m: &PluginManifest, service: bool) -> Mode {
 }
 
 fn fresh_state(m: &PluginManifest, first_party: bool, dir: &Path) -> PluginState {
-    let service = !first_party && find_entry(dir, "service", &SERVICE_EXTS).is_some();
+    let enabled = !DISABLED.lock().unwrap().contains(&m.id);
+    let service = enabled && !first_party && find_entry(dir, "service", &SERVICE_EXTS).is_some();
     PluginState {
         id: m.id.clone(),
         name: m.name.clone(),
@@ -504,9 +543,9 @@ fn fresh_state(m: &PluginManifest, first_party: bool, dir: &Path) -> PluginState
         zone: m.zone.clone(),
         icon: m.icon.clone(),
         first_party,
-        enabled: !DISABLED.lock().unwrap().contains(&m.id),
-        has_cell: first_party || find_entry(dir, "cell", &UI_EXTS).is_some(),
-        has_panel: first_party || find_entry(dir, "panel", &UI_EXTS).is_some(),
+        enabled,
+        has_cell: first_party || (enabled && find_entry(dir, "cell", &UI_EXTS).is_some()),
+        has_panel: first_party || (enabled && find_entry(dir, "panel", &UI_EXTS).is_some()),
         has_service: service,
         interval: m.interval,
         built_at: None,
@@ -521,6 +560,7 @@ fn fresh_state(m: &PluginManifest, first_party: bool, dir: &Path) -> PluginState
         auth: m.auth.clone(),
         requires: m.requires.clone(),
         needs: Vec::new(),
+        services: m.services.clone(),
         permissions: declared_permissions(m)
             .into_iter()
             .map(crate::permissions::describe)
@@ -558,6 +598,10 @@ fn refresh_permissions(
     blocking
 }
 
+fn needs_build(enabled: bool, first_party: bool, was_enabled: bool, changed: bool) -> bool {
+    enabled && !first_party && (!was_enabled || changed)
+}
+
 /// Rebuild the registry from disk. A plugin whose id and dir survive keeps
 /// its state and its running service unless its sources changed; anything
 /// new is built and started. Stale services are stopped.
@@ -571,13 +615,14 @@ fn refresh(app: &AppHandle) {
         let mut old: HashMap<String, Entry> =
             reg.drain(..).map(|e| (e.state.id.clone(), e)).collect();
         for (manifest, dir, first_party) in found {
-            let service = if first_party {
+            let enabled = !DISABLED.lock().unwrap().contains(&manifest.id);
+            let service = if first_party || !enabled {
                 None
             } else {
                 find_entry(&dir, "service", &SERVICE_EXTS)
             };
             let mode = mode_for(&manifest, service.is_some());
-            let mtime = if first_party {
+            let mtime = if first_party || !enabled {
                 None
             } else {
                 sources_mtime(&dir)
@@ -585,7 +630,6 @@ fn refresh(app: &AppHandle) {
             let svc_mtime = service
                 .as_ref()
                 .and_then(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
-            let enabled = !DISABLED.lock().unwrap().contains(&manifest.id);
             let mut entry = match old.remove(&manifest.id) {
                 Some(prev) if prev.dir == dir => prev,
                 Some(prev) => {
@@ -609,15 +653,18 @@ fn refresh(app: &AppHandle) {
                 entry.state.built_at,
                 entry.state.build_error.clone(),
             );
+            let previously_enabled = entry.state.enabled;
             entry.state = fresh_state(&manifest, first_party, &dir);
-            entry.state.state = keep.0;
-            entry.state.error = keep.1;
-            entry.state.last_ok = keep.2;
-            entry.state.updated_at = keep.3;
-            entry.state.restarts = keep.4;
-            entry.state.built_at = keep.5;
-            entry.state.build_error = keep.6;
-            entry.state.running = entry.child_pid.is_some();
+            if enabled && previously_enabled {
+                entry.state.state = keep.0;
+                entry.state.error = keep.1;
+                entry.state.last_ok = keep.2;
+                entry.state.updated_at = keep.3;
+                entry.state.restarts = keep.4;
+                entry.state.built_at = keep.5;
+                entry.state.build_error = keep.6;
+                entry.state.running = entry.child_pid.is_some();
+            }
             entry.manifest = manifest;
             entry.service = service;
             entry.mode = mode;
@@ -631,7 +678,12 @@ fn refresh(app: &AppHandle) {
                 }
                 entry.generation = 0;
             }
-            if (changed || changed_ui) && !first_party {
+            if needs_build(
+                enabled,
+                first_party,
+                previously_enabled,
+                changed || changed_ui,
+            ) {
                 to_build.push(entry.state.id.clone());
             }
             entry.sources_mtime = mtime;
@@ -726,7 +778,7 @@ pub fn configure(app: &AppHandle, disabled: &[String]) {
 fn build_plugin(id: &str) {
     let (dir, sources) = {
         let reg = PLUGINS.lock().unwrap();
-        let Some(e) = reg.iter().find(|e| e.state.id == id) else {
+        let Some(e) = reg.iter().find(|e| e.state.id == id && e.state.enabled) else {
             return;
         };
         let mut sources = Vec::new();
@@ -742,7 +794,7 @@ fn build_plugin(id: &str) {
     }
     let result = build_sources(&dir, id, &sources);
     let mut reg = PLUGINS.lock().unwrap();
-    if let Some(e) = reg.iter_mut().find(|e| e.state.id == id) {
+    if let Some(e) = reg.iter_mut().find(|e| e.state.id == id && e.state.enabled) {
         match result {
             Ok(()) => {
                 e.state.built_at = Some(now_epoch());
@@ -788,6 +840,9 @@ pub fn module_source(id: &str, file: &str) -> Result<String, String> {
     if !valid_id(id) || !["cell", "panel"].contains(&file) {
         return Err(format!("bad module {id}/{file}"));
     }
+    if DISABLED.lock().unwrap().iter().any(|name| name == id) {
+        return Err(format!("{id} is disabled"));
+    }
     let path = build_dir().join(id).join(format!("{file}.js"));
     let src = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
     crate::logbook::breadcrumb(
@@ -804,7 +859,7 @@ pub fn module_source(id: &str, file: &str) -> Result<String, String> {
 fn supervise(app: AppHandle, id: String, generation: u64) {
     let mut backoff: u64 = 1;
     loop {
-        let Some((service, settings, timeout, declared)) = ({
+        let Some((service, (settings, services), timeout, declared)) = ({
             let reg = PLUGINS.lock().unwrap();
             reg.iter()
                 .find(|e| e.state.id == id && e.generation == generation)
@@ -812,7 +867,7 @@ fn supervise(app: AppHandle, id: String, generation: u64) {
                     e.service.clone().map(|s| {
                         (
                             s,
-                            e.manifest.settings.clone(),
+                            (e.manifest.settings.clone(), e.manifest.services.clone()),
                             e.manifest.timeout,
                             declared_permissions(&e.manifest),
                         )
@@ -821,7 +876,7 @@ fn supervise(app: AppHandle, id: String, generation: u64) {
         }) else {
             return;
         };
-        let (env, mut needs) = crate::widgets::settings_for(&app, &id, &settings);
+        let (env, mut needs) = service_env(&app, &id, &settings, &services);
         // Permissions: ask now for anything macOS has not decided (one
         // predictable prompt, in scuttler's name, before the service exists),
         // and do not run while one is denied or this bundle cannot ask —
@@ -957,7 +1012,7 @@ fn run_stream(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("spawn failed: {e}"))?;
+        .map_err(|e| crate::widgets::spawn_error(&cmd, &e))?;
     let pid = child.id();
     crate::logbook::breadcrumb("plugins", &format!("{id}: service started (pid {pid})"));
     let stdin = child.stdin.take();
@@ -1115,7 +1170,9 @@ fn record_error(id: &str, generation: u64, err: &str) {
 /// whose panel refreshes on `{"refresh":true}`, queues an upgrade on
 /// `{"upgrade":"<sourceId>|all"}` (one package with `"item":"<name>"`),
 /// writes or removes the sudoers rule behind the admin dialog on
-/// `{"sudoers":"on"|"off"}`,
+/// `{"sudoers":"on"|"off"}` (and with `"then":{"upgrade":…}` or
+/// `"then":{"supersede":…}` runs that once the rule is in), replaces or
+/// removes a superseded app on `{"supersede":"<key>"}`,
 /// puts a package aside on `{"dismiss":"<sourceId>","item":…,"hours":24}`
 /// and brings it back on `{"restore":"<sourceId>","item":…}` instead of
 /// talking to a service's stdin. `None` = this native id has no handler for `message`.
@@ -1154,7 +1211,22 @@ fn native_send(
         {
             // infallible: guarded by the match above
             let on = message.get("sudoers").unwrap().as_str().unwrap() == "on";
-            Some(crate::updates::admin_rule(on))
+            // `then`: what an "allow" click was for, run once the rule is
+            // in (`{"upgrade": id, "item"?: name}` or `{"supersede": key}`).
+            let then = message.get("then").and_then(|t| {
+                if let Some(key) = t.get("supersede").and_then(|k| k.as_str()) {
+                    return Some(crate::updates::Then::Supersede(key.to_string()));
+                }
+                let source = t.get("upgrade")?.as_str()?.to_string();
+                let item = t.get("item").and_then(|i| i.as_str()).map(String::from);
+                Some(crate::updates::Then::Upgrade(source, item))
+            });
+            Some(crate::updates::admin_rule(on, then))
+        }
+        "updates" if message.get("supersede").and_then(|k| k.as_str()).is_some() => {
+            // infallible: guarded by is_some() above
+            let key = message.get("supersede").unwrap().as_str().unwrap();
+            Some(crate::updates::supersede(key))
         }
         "updates"
             if message
@@ -1165,6 +1237,11 @@ fn native_send(
             // infallible: guarded by is_some() above
             let class = message.get("repairLinks").unwrap().as_str().unwrap();
             Some(crate::updates::repair_links(class))
+        }
+        "updates" if message.get("migrate").and_then(|m| m.as_str()).is_some() => {
+            // infallible: guarded by is_some() above
+            let name = message.get("migrate").unwrap().as_str().unwrap();
+            Some(crate::updates::migrate(name))
         }
         "updates" if message.get("cancelUpgrade").and_then(|c| c.as_bool()) == Some(true) => {
             crate::updates::cancel_upgrade();
@@ -1234,7 +1311,7 @@ pub fn send(
         let reg = PLUGINS.lock().unwrap();
         let e = reg
             .iter()
-            .find(|e| e.state.id == id)
+            .find(|e| e.state.id == id && e.state.enabled)
             .ok_or_else(|| format!("no plugin {id}"))?;
         (e.mode == Mode::Native).then(|| e.manifest.native.clone())
     };
@@ -1270,7 +1347,7 @@ pub fn poke(id: &str) {
     let mut refresh_updates = false;
     {
         let mut reg = PLUGINS.lock().unwrap();
-        if let Some(e) = reg.iter_mut().find(|e| e.state.id == id) {
+        if let Some(e) = reg.iter_mut().find(|e| e.state.id == id && e.state.enabled) {
             match e.mode {
                 Mode::Tick => e.next_due = Instant::now(),
                 Mode::Stream => {
@@ -1298,9 +1375,9 @@ fn tick(
     generation: u64,
     service: PathBuf,
     timeout: Duration,
-    settings: Vec<WidgetSetting>,
+    (settings, services): (Vec<WidgetSetting>, Vec<WidgetServiceType>),
 ) {
-    let (env, needs) = crate::widgets::settings_for(&app, &id, &settings);
+    let (env, needs) = service_env(&app, &id, &settings, &services);
     let result = if needs.is_empty() {
         let out = || -> Result<serde_json::Value, String> {
             let mut cmd = crate::runtime::command_for(&service)?;
@@ -1403,7 +1480,7 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<(), String> {
         let reg = PLUGINS.lock().unwrap();
         let e = reg
             .iter()
-            .find(|e| e.state.id == id)
+            .find(|e| e.state.id == id && e.state.enabled)
             .ok_or_else(|| format!("no plugin {id}"))?;
         (e.child_pid, e.state.first_party)
     };
@@ -1419,12 +1496,12 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<(), String> {
 
 // ---- install / remove ---------------------------------------------------
 
-/// `git clone --depth 1 <url>` into the plugins dir, validated by its
-/// manifest before it is kept. User-initiated, one request (the same
-/// carve-out as the widget URL install, DECISIONS 2026-08-09). Returns the id.
-pub fn install(url: &str) -> Result<String, String> {
+/// A plugin is code that runs as the user, so its clone is authenticated end
+/// to end: `https://` or ssh (`git@`), never plain `http://`, `git://`,
+/// `file://` or a transport helper (`ext::`). Returns the trimmed URL.
+fn check_git_url(url: &str) -> Result<&str, String> {
     let url = url.trim();
-    if !(url.starts_with("https://") || url.starts_with("http://") || url.starts_with("git@")) {
+    if !(url.starts_with("https://") || url.starts_with("git@")) {
         return Err("a git URL (https://… or git@…)".into());
     }
     if url
@@ -1433,6 +1510,14 @@ pub fn install(url: &str) -> Result<String, String> {
     {
         return Err("bad git URL".into());
     }
+    Ok(url)
+}
+
+/// `git clone --depth 1 <url>` into the plugins dir, validated by its
+/// manifest before it is kept. User-initiated, one request (the same
+/// carve-out as the widget URL install, DECISIONS 2026-08-09). Returns the id.
+pub fn install(url: &str) -> Result<String, String> {
+    let url = check_git_url(url)?;
     let git = crate::deps::locate("git")
         .or_else(|| Some(PathBuf::from("/usr/bin/git")))
         .filter(|p| crate::deps::is_executable(p))
@@ -1531,7 +1616,14 @@ pub fn start(app: AppHandle, disabled: &[String]) {
     });
 
     std::thread::spawn(move || loop {
-        let due: Vec<(String, u64, PathBuf, Duration, Vec<WidgetSetting>)> = {
+        type Due = (
+            String,
+            u64,
+            PathBuf,
+            Duration,
+            (Vec<WidgetSetting>, Vec<WidgetServiceType>),
+        );
+        let due: Vec<Due> = {
             let mut reg = PLUGINS.lock().unwrap();
             let now = Instant::now();
             reg.iter_mut()
@@ -1550,7 +1642,7 @@ pub fn start(app: AppHandle, disabled: &[String]) {
                             e.generation,
                             s,
                             Duration::from_secs(e.manifest.timeout),
-                            e.manifest.settings.clone(),
+                            (e.manifest.settings.clone(), e.manifest.services.clone()),
                         )
                     })
                 })
@@ -1567,6 +1659,15 @@ pub fn start(app: AppHandle, disabled: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_ui_never_builds_and_enabling_builds_even_unchanged_sources() {
+        assert!(!needs_build(false, false, true, true));
+        assert!(!needs_build(true, true, true, true));
+        assert!(needs_build(true, false, false, false));
+        assert!(!needs_build(true, false, true, false));
+        assert!(needs_build(true, false, true, true));
+    }
 
     #[test]
     fn manifest_parses_with_defaults_and_clamps() {
@@ -1587,6 +1688,35 @@ mod tests {
         assert!(parse_manifest(r#"{"id":"x","kinds":["overlay"]}"#).is_err());
         assert!(parse_manifest(r#"{"id":"x","schemaVersion":2}"#).is_err());
         assert!(parse_manifest(r#"{"id":"x","settings":[{"key":"lower"}]}"#).is_err());
+    }
+
+    #[test]
+    fn manifest_services_parse_and_validate() {
+        let m = parse_manifest(
+            r#"{"id":"hosts","services":[
+                {"type":"ssh","name":"SSH host","icon":"server","settings":[
+                    {"key":"SSH_HOST","required":true},
+                    {"key":"SSH_KEY","label":"Key","secret":true}]},
+                {"type":"http"}]}"#,
+        )
+        .unwrap();
+        assert_eq!(m.services.len(), 2);
+        assert_eq!(m.services[0].settings[0].label, "SSH_HOST");
+        assert_eq!(m.services[1].name, "http");
+        assert!(parse_manifest(r#"{"id":"x"}"#).unwrap().services.is_empty());
+        assert!(parse_manifest(r#"{"id":"x","services":[{"type":"Bad Type"}]}"#).is_err());
+        assert!(parse_manifest(r#"{"id":"x","services":[{"type":"a"},{"type":"a"}]}"#).is_err());
+        assert!(parse_manifest(
+            r#"{"id":"x","services":[{"type":"a","settings":[{"key":"lower"}]}]}"#
+        )
+        .is_err());
+        assert!(parse_manifest(
+            r#"{"id":"x","services":[{"type":"a","settings":[{"key":"A"},{"key":"A"}]}]}"#
+        )
+        .is_err());
+        let nine: Vec<String> = (0..9).map(|i| format!(r#"{{"type":"t{i}"}}"#)).collect();
+        let many = format!(r#"{{"id":"x","services":[{}]}}"#, nine.join(","));
+        assert!(parse_manifest(&many).is_err());
     }
 
     #[test]
@@ -1625,6 +1755,23 @@ mod tests {
     fn install_rejects_non_git_urls() {
         assert!(install("ftp://x").is_err());
         assert!(install("https://x y").is_err());
+    }
+
+    #[test]
+    fn git_url_must_be_https_or_ssh() {
+        assert_eq!(
+            check_git_url(" https://github.com/a/b "),
+            Ok("https://github.com/a/b")
+        );
+        assert!(check_git_url("git@github.com:a/b.git").is_ok());
+        // Plain http is code fetched in the clear: refused.
+        assert!(check_git_url("http://github.com/a/b").is_err());
+        assert!(check_git_url("HTTP://github.com/a/b").is_err());
+        assert!(check_git_url("git://github.com/a/b").is_err());
+        assert!(check_git_url("ext::sh -c id").is_err());
+        assert!(check_git_url("file:///tmp/x").is_err());
+        assert!(check_git_url("https://x y").is_err());
+        assert!(check_git_url("https://x'y").is_err());
     }
 
     #[test]

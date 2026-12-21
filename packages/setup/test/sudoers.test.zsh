@@ -26,11 +26,18 @@ assert_match "rule allows disablesleep 0" "$rule" "/usr/bin/pmset -a disableslee
 assert_match "rule allows mas upgrade at the copy" "$rule" "$copy upgrade, $copy upgrade *"
 assert_match "rule allows mas update at the copy" "$rule" "$copy update, $copy update *"
 if [[ "$rule" == *"$T/brew/bin/mas"* ]]; then (( T_FAIL++ )); print -r -- "  FAIL rule must not name the source mas" >&2; else (( T_PASS++ )); fi
-assert_match "rule is for this user" "$rule" "${USER:-$(id -un)} ALL=(root) NOPASSWD: SCUTTLER_SLEEP, SCUTTLER_UPDATES"
+# Replacing a superseded app: install, get and uninstall of exactly one App
+# Store id (nine or ten digits), never `*` (which would grant `--all`).
+d9='[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]'
+replace="$(print -r -- "$rule" | grep '^Cmnd_Alias SCUTTLER_REPLACE')"
+assert_eq "Cmnd_Alias SCUTTLER_REPLACE = $copy install $d9, $copy install ${d9}[0-9], $copy get $d9, $copy get ${d9}[0-9], $copy uninstall $d9, $copy uninstall ${d9}[0-9]" "$replace" "rule allows install, get, uninstall of one id"
+if [[ "$replace" == *'*'* || "$replace" == *'--'* ]]; then (( T_FAIL++ )); print -r -- "  FAIL the replace commands must carry no wildcard and no option" >&2; else (( T_PASS++ )); fi
+assert_match "rule is for this user" "$rule" "${USER:-$(id -un)} ALL=(root) NOPASSWD: SCUTTLER_SLEEP, SCUTTLER_UPDATES, SCUTTLER_REPLACE"
 # Without mas the sleep alias stands alone and the rule says what to rerun.
 no_mas="$(SCUTTLER_MAS_BIN= PATH=/usr/bin:/bin sc_sudoers_rule)"
 assert_eq "${USER:-$(id -un)} ALL=(root) NOPASSWD: SCUTTLER_SLEEP" "$(print -r -- "$no_mas" | tail -1)" "no mas: sleep alone"
 assert_match "no mas: says to rerun" "$no_mas" "rerun"
+if [[ "$no_mas" == *SCUTTLER_REPLACE* ]]; then (( T_FAIL++ )); print -r -- "  FAIL no mas: nothing to replace with" >&2; else (( T_PASS++ )); fi
 print -r -- "$rule" > "$T/rule"
 assert_ok "visudo accepts the rule" /usr/sbin/visudo -cf "$T/rule"
 # A user name is a name, not a User_List.
@@ -61,6 +68,18 @@ assert_fails "status notices a changed mas" "$cli" sudoers status 2>/dev/null
 assert_eq "$(cat "$T/brew/bin/mas")" "$(cat "$copy")" "on refreshes the copy"
 assert_match "the refresh went through sudo" "$(cat "$FAKE_SUDO_LOG")" "/usr/bin/install -m 0755 "
 assert_ok "status is on again" "$cli" sudoers status 2>/dev/null
+
+# A rule written before 2026-12-03 (upgrade and update only) is not the rule
+# any more: status says it differs, and on rewrites it.
+print -r -- "$rule" | grep -v 'SCUTTLER_REPLACE =\|replace a superseded\|then uninstall the old\|one App Store id per command' | sed 's/, SCUTTLER_REPLACE$//' > "$T/old-rule"
+assert_ok "the old rule is still valid sudoers" /usr/sbin/visudo -cf "$T/old-rule"
+assert_match "the old rule grants upgrades only" "$(tail -1 "$T/old-rule")" "NOPASSWD: SCUTTLER_SLEEP, SCUTTLER_UPDATES"
+chmod u+w "$target"; cat "$T/old-rule" > "$target"; chmod 0444 "$target"
+assert_fails "status notices the narrower rule" "$cli" sudoers status 2>/dev/null
+assert_match "status says how to widen it" "$("$cli" sudoers status 2>&1)" "differs from the rule scuttler writes"
+"$cli" sudoers on >/dev/null 2>&1
+assert_eq "$rule" "$(cat "$target")" "on widens the old rule"
+assert_ok "status is on after widening" "$cli" sudoers status 2>/dev/null
 
 # remove undoes it with sudo.
 "$cli" remove --yes >/dev/null 2>&1

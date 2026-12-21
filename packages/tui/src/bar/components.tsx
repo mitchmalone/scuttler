@@ -35,6 +35,7 @@ import {
   agentStateLabel,
   batteryLook,
   batteryState,
+  contextReading,
   contextTone,
   groupAgents,
   networkKind,
@@ -45,6 +46,7 @@ import {
   sessionHoverKey,
   sessionTiles,
   tileAge,
+  tileMotionClass,
   tileName,
   tileStatus,
   timeLeft,
@@ -397,8 +399,40 @@ export function BarAgents({
  * tile has its state glyph, title, one status line, a neutral age chip and,
  * when known, a context bar that warms at 60 % and heats at 80 %. The footer
  * shows the tile under the pointer: where it is, its clock, and why scuttler
- * thinks so. Exported for the site demo and stories.
+ * thinks so. Tiles move by state (`tileMotion`, DECISIONS 2026-11-30):
+ * working sweeps, attention pulses, done settles once; CSS only, still under
+ * Reduce Motion. Exported for the site demo and stories.
  */
+/** A tile's context line: a bar and percentage when the window is known,
+ * the raw token count when it isn't, nothing when the transcript hasn't said. */
+function TileContext({ agent }: { agent: AgentSession }) {
+  const reading = contextReading(agent)
+  if (!reading) return null
+  if ('tokens' in reading) {
+    return (
+      <span
+        className="bar-agenttile-ctx"
+        title={`context ${reading.tokens} used`}
+      >
+        <span className="bar-agenttile-ctxlabel">ctx</span>
+        <span className="bar-agenttile-ctxpct">{reading.tokens}</span>
+      </span>
+    )
+  }
+  return (
+    <span
+      className={`bar-agenttile-ctx ${contextTone(reading.pct)}`}
+      title={`context ${reading.pct}% used`}
+    >
+      <span className="bar-agenttile-ctxlabel">ctx</span>
+      <span className="bar-agenttile-ctxbar">
+        <i style={{ width: `${reading.pct}%` }} />
+      </span>
+      <span className="bar-agenttile-ctxpct">{reading.pct}%</span>
+    </span>
+  )
+}
+
 export function BarAgentSessionCard({
   name,
   agents,
@@ -431,31 +465,20 @@ export function BarAgentSessionCard({
           <button
             key={a.session}
             type="button"
-            className={`bar-agenttile bar-agenttile-${a.state}`}
+            className={`bar-agenttile bar-agenttile-${a.state}${tileMotionClass(a.state)}`}
             onMouseEnter={() => setPointed(a.session)}
             onMouseLeave={() => setPointed(null)}
             onClick={() => onJump?.(a.session)}
           >
             <span className="bar-agenttile-top">
-              <span className={`bar-agent-${a.state}`}>
+              <span className={`bar-agenttile-glyph bar-agent-${a.state}`}>
                 <AgentStateIcon state={a.state} />
               </span>
               <span className="bar-agenttile-title">{tileName(a)}</span>
               <span className="bar-agenttile-age">{tileAge(a, now)}</span>
             </span>
             <span className="bar-agenttile-status">{tileStatus(a)}</span>
-            {a.contextPct != null && (
-              <span
-                className={`bar-agenttile-ctx ${contextTone(a.contextPct)}`}
-                title={`context ${a.contextPct}% used`}
-              >
-                <span className="bar-agenttile-ctxlabel">ctx</span>
-                <span className="bar-agenttile-ctxbar">
-                  <i style={{ width: `${a.contextPct}%` }} />
-                </span>
-                <span className="bar-agenttile-ctxpct">{a.contextPct}%</span>
-              </span>
-            )}
+            <TileContext agent={a} />
           </button>
         ))}
         {more > 0 && (
@@ -1265,12 +1288,53 @@ export function BarUsageCell({
 export function WidgetGlyph({
   name,
   size = ICON_PROPS.size,
+  busy = false,
 }: {
   name: string | null | undefined
   size?: number
+  /** The widget is working: the clapperboard claps, anything else breathes. */
+  busy?: boolean
 }) {
   const props = { ...ICON_PROPS, size }
-  return <DynamicIcon name={(name || 'puzzle') as IconName} {...props} />
+  if (busy && name === 'clapperboard') return <ClapperboardGlyph {...props} />
+  const icon = <DynamicIcon name={(name || 'puzzle') as IconName} {...props} />
+  return busy ? <span className="bar-agent-breathe">{icon}</span> : icon
+}
+
+/**
+ * lucide's clapperboard with its arm in a group of its own, so the arm can
+ * clap shut on its hinge while downloads run (bar.css `bar-clap`). Same paths,
+ * same box, same stroke as the static glyph it stands in for.
+ */
+function ClapperboardGlyph({
+  size,
+  strokeWidth,
+}: {
+  size: number
+  strokeWidth: number
+}) {
+  return (
+    <svg
+      xmlns="http://www.w3.org/2000/svg"
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth={strokeWidth}
+      strokeLinecap="round"
+      strokeLinejoin="round"
+      aria-hidden
+      className="bar-clapperboard"
+    >
+      <g className="bar-clap">
+        <path d="m12.296 3.464 3.02 3.956" />
+        <path d="M20.2 6 3 11l-.9-2.4c-.3-1.1.3-2.2 1.3-2.5l13.5-4c1.1-.3 2.2.3 2.5 1.3z" />
+        <path d="m6.18 5.276 3.1 3.899" />
+      </g>
+      <path d="M3 11h18v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    </svg>
+  )
 }
 
 /** One list of a widget card's rows: dot, text, hint and badge, an optional
@@ -1417,7 +1481,7 @@ export function BarWidgetCard({
   return (
     <BarCard variant="widget" cardRef={cardRef}>
       <div className="bar-widget-head">
-        <WidgetGlyph name={view?.icon ?? widget.icon} size={20} />
+        <WidgetGlyph name={view?.icon ?? widget.icon} size={24} />
         <div>
           <BarCardTitle>{card?.title ?? widget.name}</BarCardTitle>
           {card?.subtitle && (
@@ -1511,7 +1575,10 @@ export function BarWidgetCell({
   const className = `bar-cell ${widgetToneClass(tone)}`
   const body = (
     <>
-      <WidgetGlyph name={view?.icon ?? widget.icon} />
+      <WidgetGlyph
+        name={view?.icon ?? widget.icon}
+        busy={view?.busy === true && !needs && !widget.error}
+      />
       {view?.label}
     </>
   )

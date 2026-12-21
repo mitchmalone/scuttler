@@ -76,7 +76,7 @@ receipt() {
   local monitor="unknown"
   if [[ -f "$config" ]]; then
     # The reference config has agents.monitor off; a plain-text probe is enough here.
-    if tr -d ' \n' <"$config" | grep -q '"monitor":true'; then monitor=on; else monitor=off; fi
+    if grep -q '"monitor":true' <<<"$(tr -d ' \n' <"$config")"; then monitor=on; else monitor=off; fi
   fi
   local etime
   etime=$(ps -o etime= -p "$root" | tr -d ' ')

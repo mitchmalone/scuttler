@@ -4,6 +4,7 @@ import type {
   BarHoverApi,
   WidgetAuth,
   WidgetRequire,
+  WidgetServiceType,
   WidgetSetting,
 } from './bar/types'
 
@@ -69,6 +70,9 @@ export interface PluginManifest {
   settings?: WidgetSetting[]
   auth?: WidgetAuth
   requires?: WidgetRequire[]
+  /** Kinds of service the user can add, several of a kind if they like;
+   * instances reach the service as SCUTTLER_SERVICES. */
+  services?: WidgetServiceType[]
   /** Privacy classes the service touches; asked for before it runs. */
   permissions?: PluginPermissionName[]
   panel?: PluginPanelMeta
@@ -106,6 +110,8 @@ export interface PluginState {
   auth?: WidgetAuth | null
   requires?: WidgetRequire[]
   needs?: string[]
+  /** Kinds of service the user can add (manifest `services`). */
+  services?: WidgetServiceType[]
   /** Declared permissions with their live status; a denied one is in `needs`. */
   permissions?: PluginPermission[]
   panel: PluginPanelMeta | null

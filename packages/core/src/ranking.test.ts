@@ -1,6 +1,12 @@
 import { describe, expect, it } from 'vitest'
 
-import { frecencyMultiplier, keywordScore, rank } from './ranking'
+import {
+  MAX_SUGGESTIONS,
+  frecencyMultiplier,
+  keywordScore,
+  rank,
+  suggest,
+} from './ranking'
 import type { IndexItem } from './types'
 
 function app(
@@ -138,5 +144,67 @@ describe('naming roles', () => {
   it('items without keywords still rank (the field is optional across IPC)', () => {
     const bare: IndexItem = { ...app('Safari'), keywords: undefined }
     expect(rank('saf', [bare], {})[0]!.item.name).toBe('Safari')
+  })
+})
+
+describe('suggest (the empty prompt)', () => {
+  const id = (name: string) => `/Applications/${name}.app`
+  const names = (frecency: Record<string, number>, limit?: number) =>
+    suggest(ITEMS, frecency, limit).map((i) => i.name)
+
+  it('suggests nothing on a cold database: no history, no guess', () => {
+    expect(suggest(ITEMS, {})).toEqual([])
+  })
+
+  it('lists only items that have been launched, most used first', () => {
+    expect(
+      names({ [id('Slack')]: 2, [id('Spotify')]: 7, [id('Safari')]: 0.1 }),
+    ).toEqual(['Spotify', 'Slack', 'Safari'])
+  })
+
+  it('breaks equal scores by name so the order never flickers', () => {
+    expect(names({ [id('Spotify')]: 3, [id('Safari')]: 3 })).toEqual([
+      'Safari',
+      'Spotify',
+    ])
+  })
+
+  it('ignores history for items no longer in the index', () => {
+    expect(names({ [id('Uninstalled')]: 9, [id('Slack')]: 1 })).toEqual([
+      'Slack',
+    ])
+  })
+
+  it('ignores zero and negative scores', () => {
+    expect(names({ [id('Slack')]: 0, [id('Safari')]: -1 })).toEqual([])
+  })
+
+  it('never suggests a system command: a reflexive Enter must not sleep or lock the Mac', () => {
+    const lock: IndexItem = {
+      id: 'command:lock',
+      name: 'Lock Screen',
+      kind: 'command',
+      path: '',
+      hint: 'command',
+      icon: null,
+      aliases: [],
+    }
+    expect(
+      suggest([...ITEMS, lock], { 'command:lock': 50, [id('Slack')]: 1 }).map(
+        (i) => i.name,
+      ),
+    ).toEqual(['Slack'])
+  })
+
+  it('caps at the limit, one short of the list so the header fits the 8 rows', () => {
+    const many = Array.from({ length: 12 }, (_, n) => app(`App ${n}`))
+    const frecency = Object.fromEntries(many.map((m, n) => [m.id, 20 - n]))
+    expect(MAX_SUGGESTIONS).toBe(7)
+    expect(suggest(many, frecency)).toHaveLength(7)
+    expect(suggest(many, frecency, 3).map((i) => i.name)).toEqual([
+      'App 0',
+      'App 1',
+      'App 2',
+    ])
   })
 })

@@ -69,4 +69,26 @@ assert_ok "app socket untouched" test -e "$SCUTTLER_STATE/agents.sock"
 out="$("$cli" remove --yes 2>&1)"
 assert_match "second remove" "$out" "nothing to remove"
 
+# ---- a generated file edited since scuttler wrote it is moved aside, not deleted ----
+edited="$HOME/.config/bar/rc"
+SC_MODE=apply; print "ours" | sc_file_generated "$edited" bar 2>/dev/null
+print "my edit" >> "$edited"
+out="$(sc_remove_run plan 2>&1)"
+assert_match "plan says where the edit goes" "$out" "$(sc_tilde "$edited").scuttler-edited"
+out="$(sc_remove_run apply 2>&1)"
+assert_no_file "$edited" "edited file no longer at its path"
+assert_eq $'ours\nmy edit' "$(cat "$edited.scuttler-edited")" "edited file kept beside it, edits intact"
+assert_match "apply names where it went" "$out" "moved to $(sc_tilde "$edited").scuttler-edited"
+# again, with the first copy still there: never overwritten, the next name is used
+SC_MODE=apply; print "ours" | sc_file_generated "$edited" bar 2>/dev/null
+print "second edit" >> "$edited"
+sc_remove_run apply 2>/dev/null
+assert_eq $'ours\nmy edit' "$(cat "$edited.scuttler-edited")" "first copy untouched"
+assert_eq $'ours\nsecond edit' "$(cat "$edited.scuttler-edited.1")" "second copy beside it"
+# unedited: still simply removed
+SC_MODE=apply; print "ours" | sc_file_generated "$edited" bar 2>/dev/null
+sc_remove_run apply 2>/dev/null
+assert_no_file "$edited" "unedited generated file removed"
+assert_no_file "$edited.scuttler-edited.2" "no copy kept of an unedited file"
+
 t_done
