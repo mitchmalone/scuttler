@@ -58,14 +58,22 @@ main() {
 
   # 2. the app -------------------------------------------------------------------
   if [ -d "$APP" ]; then
-    say "$APP already present — upgrading if the tap has something newer"
-    brew upgrade --cask "$CASK" >/dev/null 2>&1 || true
+    brew list --cask scuttler >/dev/null 2>&1 ||
+      fail "Homebrew does not manage $APP. Quit scuttler and replace it with the latest dmg from https://www.scuttler.app/"
+    say "$APP already present — checking for a cask upgrade"
+    brew upgrade --cask --greedy "$CASK" || fail "upgrade failed — see Homebrew's output above"
   else
     say "brew install --cask $CASK"
     brew install --cask "$CASK"
   fi
   [ -d "$APP" ] || fail "install finished but $APP is missing — see brew's output above"
-  ok "installed $(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist" 2>/dev/null || echo scuttler)"
+  expected="$(brew info --json=v2 --cask "$CASK" | plutil -extract casks.0.version raw -o - -)" ||
+    fail "could not verify the Homebrew cask version"
+  installed="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Contents/Info.plist")" ||
+    fail "could not read the version of $APP"
+  [ -n "$expected" ] && [ "$installed" = "$expected" ] ||
+    fail "$APP is version $installed, expected $expected. Check the cask or replace the app from the latest dmg."
+  ok "installed $installed"
 
   # 3. run -----------------------------------------------------------------------
   open -g "$APP"

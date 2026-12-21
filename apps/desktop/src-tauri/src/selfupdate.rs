@@ -9,7 +9,7 @@
 //! team with `codesign`, swaps the bundle in place by two renames, and
 //! relaunches. Every request is `https` to a GitHub release host, redirects
 //! included (DECISIONS 2026-11-30). Nothing is installed unless every check
-//! passes; the running app survives any failure untouched.
+//! passes. A failed rollback names the retained backup.
 //!
 //! Never offered from a build that is not a signed `.app` — a `tauri dev` run
 //! or an ad-hoc dev-install has no team to verify against.
@@ -177,7 +177,7 @@ pub fn eligible() -> bool {
 }
 
 /// The terminal route for the same upgrade (`t` / `c` in the panel).
-pub const UPGRADE_COMMAND: &str = "brew upgrade --cask scuttler";
+pub const UPGRADE_COMMAND: &str = "brew upgrade --cask --greedy mitchmalone/tap/scuttler";
 
 fn agent() -> ureq::Agent {
     ureq::AgentBuilder::new()
@@ -330,11 +330,42 @@ fn update_dir() -> Result<PathBuf, String> {
     Ok(parent.join("update"))
 }
 
-/// Remove what a previous update left (its zip, its stage, the bundle it
-/// replaced) — called at boot, once we are demonstrably running the new one.
+/// Preserve the recovery copy until the expected bundle and version boot.
+/// A retry from the old process must never erase the last usable app.
+fn record_target(dir: &Path, bundle: &Path, version: &str) -> Result<(), String> {
+    let target = serde_json::to_vec(&(bundle, version)).map_err(|e| e.to_string())?;
+    fs::write(dir.join("target.json"), target).map_err(|e| format!("record update target: {e}"))
+}
+
+fn clear_stage(dir: &Path, running: Option<(&Path, &str)>) -> Result<(), String> {
+    let previous = dir.join("previous.app");
+    if previous.try_exists().map_err(|e| e.to_string())? {
+        let target = fs::read(dir.join("target.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<(PathBuf, String)>(&bytes).ok());
+        if running.is_none() || target.as_ref().map(|(p, v)| (p.as_path(), v.as_str())) != running {
+            return Err(format!(
+                "update unfinished, previous app kept at {}",
+                previous.display()
+            ));
+        }
+    }
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(format!("clear {}: {e}", dir.display())),
+    }
+}
+
 pub fn cleanup() {
     if let Some(dir) = dirs::cache_dir().map(|d| d.join("scuttler").join("update")) {
-        let _ = fs::remove_dir_all(dir);
+        if !dir.exists() {
+            return;
+        }
+        let running = identity().map(|id| (id.bundle.as_path(), id.version.as_str()));
+        if let Err(e) = clear_stage(&dir, running) {
+            crate::logbook::breadcrumb("selfupdate", &e);
+        }
     }
 }
 
@@ -691,7 +722,7 @@ pub fn install(progress: &dyn Fn(String)) -> Result<(), String> {
         return Err(format!("{} is already the newest release", id.version));
     }
     let dir = update_dir()?;
-    let _ = fs::remove_dir_all(&dir);
+    clear_stage(&dir, None)?;
     fresh_private_dir(&dir)?;
 
     progress(format!("downloading {} …", latest.zip_name));
@@ -756,9 +787,17 @@ pub fn install(progress: &dyn Fn(String)) -> Result<(), String> {
         latest.version,
         id.bundle.display()
     ));
+    record_target(&dir, &id.bundle, &latest.version)?;
     swap_bundle(&id.bundle, &new_app, &dir)?;
 
     progress("relaunching …".into());
+    let mut helper = Command::new("/bin/sh");
+    helper
+        .arg("-c")
+        .arg(relaunch_script())
+        .arg(&id.bundle)
+        .arg(dir.join("previous.app"));
+    start_relaunch(&id.bundle, &new_app, &dir, &mut helper)?;
     crate::logbook::breadcrumb(
         "selfupdate",
         &format!(
@@ -766,57 +805,63 @@ pub fn install(progress: &dyn Fn(String)) -> Result<(), String> {
             latest.version, id.version
         ),
     );
-    relaunch(&id.bundle);
-    Ok(())
+    std::thread::sleep(Duration::from_millis(300));
+    crate::desktop::shutdown();
+    std::process::exit(0);
 }
 
-/// Two renames: the running bundle aside (kept until the next boot's
-/// `cleanup`, since the process may still page from it), the new one into its
-/// place. `rename` across volumes fails, so the aside copy falls back to a
-/// sibling path and the install to a `ditto` copy.
+/// Use two same-volume renames. Cross-volume installs need a manual update.
+/// Copying straight into the live location could leave a partial app.
 fn swap_bundle(installed: &Path, new_app: &Path, dir: &Path) -> Result<(), String> {
     let previous = dir.join("previous.app");
-    let _ = fs::remove_dir_all(&previous);
-    let aside = match fs::rename(installed, &previous) {
-        Ok(()) => previous,
-        Err(_) => {
-            let sibling = installed.with_extension("app.previous");
-            let _ = fs::remove_dir_all(&sibling);
-            fs::rename(installed, &sibling)
-                .map_err(|e| format!("move the installed app aside: {e}"))?;
-            sibling
-        }
-    };
+    fs::rename(installed, &previous)
+        .map_err(|e| format!("could not move the installed app aside ({e}). Update manually."))?;
     if let Err(e) = fs::rename(new_app, installed) {
-        // Same-volume rename failed: copy, then restore on any failure so the
-        // user is never left without an app.
-        let copied = Command::new("/usr/bin/ditto")
-            .arg(new_app)
-            .arg(installed)
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
-        if !copied {
-            let _ = fs::remove_dir_all(installed);
-            let _ = fs::rename(&aside, installed);
-            return Err(format!("install the new app: {e}"));
-        }
+        return restore(&previous, installed, &format!("install new app: {e}"));
     }
     Ok(())
 }
 
-/// Relaunch in a second, from a child that outlives us — through the launchd
-/// job when it's loaded, so crash relaunch keeps covering the new instance
-/// (`login_item`) — then an orderly exit: the same teardown `RunEvent::Exit`
-/// runs, so the supervised `borders` child does not outlive the process.
-fn relaunch(bundle: &Path) {
-    let path = bundle.to_string_lossy().into_owned();
-    let _ = Command::new("/bin/sh")
-        .args(["-c", &crate::login_item::relaunch_script(), &path])
-        .spawn();
-    std::thread::sleep(Duration::from_millis(300));
-    crate::desktop::shutdown();
-    std::process::exit(0);
+/// Even a successful recovery is a failed update for the caller.
+fn restore(previous: &Path, installed: &Path, why: &str) -> Result<(), String> {
+    match fs::rename(previous, installed) {
+        Ok(()) => Err(format!("{why}. Previous app restored.")),
+        Err(e) => Err(format!(
+            "{why}. Could not restore {} ({e}). Previous app kept at {}",
+            installed.display(),
+            previous.display()
+        )),
+    }
+}
+
+/// The helper runs after exit, so a failed launch request goes to the system
+/// log. Pass paths as positional arguments, including names with spaces.
+fn relaunch_script() -> String {
+    format!(
+        r#"{} || {{ /usr/bin/logger -t scuttler "Relaunch failed. Open $0 manually. Previous app at $1"; exit 1; }}"#,
+        crate::login_item::relaunch_script()
+    )
+}
+
+/// Keep the current process running if the helper cannot even start.
+fn start_relaunch(
+    installed: &Path,
+    new_app: &Path,
+    dir: &Path,
+    helper: &mut Command,
+) -> Result<(), String> {
+    if let Err(e) = helper.spawn() {
+        let previous = dir.join("previous.app");
+        let why = format!("could not start relaunch helper: {e}");
+        fs::rename(installed, new_app).map_err(|e| {
+            format!(
+                "{why}. Could not move the new bundle aside ({e}). Previous app kept at {}",
+                previous.display()
+            )
+        })?;
+        return restore(&previous, installed, &why);
+    }
+    Ok(())
 }
 
 fn short_err(e: &ureq::Error) -> String {
@@ -1152,6 +1197,83 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("scuttler-{tag}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         dir
+    }
+
+    #[test]
+    fn only_the_updated_app_cleans_up_the_backup() {
+        let dir = scratch("swap-ok");
+        let old = dir.join("installed.app");
+        let new = dir.join("new.app");
+        let stage = dir.join("update");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::create_dir_all(&stage).unwrap();
+        fs::write(old.join("version"), "old").unwrap();
+        fs::write(new.join("version"), "new").unwrap();
+        record_target(&stage, &old, "2").unwrap();
+        swap_bundle(&old, &new, &stage).unwrap();
+        assert_eq!(fs::read_to_string(old.join("version")).unwrap(), "new");
+        assert!(clear_stage(&stage, Some((&old, "1"))).is_err());
+        assert!(clear_stage(&stage, Some((&new, "2"))).is_err());
+        assert!(stage.join("previous.app").exists());
+        clear_stage(&stage, Some((&old, "2"))).unwrap();
+        assert!(!stage.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn relaunch_shell_is_valid_and_reports_failure() {
+        let script = relaunch_script();
+        assert!(Command::new("/bin/sh")
+            .args(["-n", "-c", &script])
+            .status()
+            .unwrap()
+            .success());
+        assert!(script.contains("logger"));
+    }
+
+    #[test]
+    fn a_failed_swap_restores_the_running_bundle() {
+        let dir = scratch("swap-fail");
+        let old = dir.join("installed.app");
+        fs::create_dir_all(&old).unwrap();
+        fs::write(old.join("version"), "old").unwrap();
+        let error = swap_bundle(&old, &dir.join("missing.app"), &dir).unwrap_err();
+        assert!(error.contains("restored"), "{error}");
+        assert_eq!(fs::read_to_string(old.join("version")).unwrap(), "old");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_failed_restore_preserves_the_backup_and_reports_its_location() {
+        let dir = scratch("restore-fail");
+        let previous = dir.join("previous.app");
+        let installed = dir.join("installed.app");
+        fs::create_dir_all(&previous).unwrap();
+        fs::create_dir_all(&installed).unwrap();
+        fs::write(installed.join("occupied"), "occupied").unwrap();
+        let error = restore(&previous, &installed, "failed swap").unwrap_err();
+        assert!(error.contains(previous.to_str().unwrap()), "{error}");
+        assert!(previous.exists());
+        assert!(clear_stage(&dir, None).is_err());
+        assert!(previous.exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_missing_relaunch_helper_keeps_the_app_alive_and_restores_the_old_version() {
+        let dir = scratch("relaunch-fail");
+        let old = dir.join("installed.app");
+        let new = dir.join("new.app");
+        fs::create_dir_all(&old).unwrap();
+        fs::create_dir_all(&new).unwrap();
+        fs::write(old.join("version"), "old").unwrap();
+        swap_bundle(&old, &new, &dir).unwrap();
+        let error =
+            start_relaunch(&old, &new, &dir, &mut Command::new(dir.join("missing"))).unwrap_err();
+        assert!(error.contains("relaunch"), "{error}");
+        assert_eq!(fs::read_to_string(old.join("version")).unwrap(), "old");
+        fs::remove_dir_all(dir).unwrap();
     }
 
     /// What `scripts/release.sh` runs: `ditto -c -k --keepParent X.app X.zip`.
