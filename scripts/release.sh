@@ -200,8 +200,8 @@ step "6/8 smoke tests: a fresh profile, then the upgrade over the running versio
 IDENTIFIER=$(jq -r .identifier "$DESKTOP/src-tauri/tauri.conf.json")
 
 # Fresh profile: the zip brew installs, unpacked and launched with an empty
-# HOME (the app resolves every path from $HOME), stderr captured — the perf
-# lines and breadcrumbs go there. Proves the archive is sound, the app comes
+# HOME and XDG roots (an inherited XDG_STATE_HOME can resume a real hold),
+# with stderr captured for perf lines and breadcrumbs. The app comes
 # up inside the cold-start budget, registers its hotkey, and writes a config
 # that owes the first-launch setup. A bar and a tray icon show for a few
 # seconds while it runs.
@@ -211,9 +211,11 @@ EXTRACTED="$DIST-extracted"
 rm -rf "$EXTRACTED" && mkdir -p "$EXTRACTED"
 ditto -x -k "$DIST/$ZIP" "$EXTRACTED"
 FRESH_HOME=$(mktemp -d "${TMPDIR:-/tmp}/scuttler-fresh.XXXXXX")
-mkdir -p "$FRESH_HOME/Library/Logs"
+mkdir -p "$FRESH_HOME/Library/Logs" "$FRESH_HOME/Library/Preferences"
 FRESH_LOG="$FRESH_HOME/stderr.log"
-HOME="$FRESH_HOME" "$EXTRACTED/scuttler.app/Contents/MacOS/scuttler" >"$FRESH_LOG" 2>&1 &
+HOME="$FRESH_HOME" XDG_CONFIG_HOME="$FRESH_HOME/.config" XDG_CACHE_HOME="$FRESH_HOME/.cache" \
+  XDG_STATE_HOME="$FRESH_HOME/.local/state" XDG_DATA_HOME="$FRESH_HOME/.local/share" \
+  "$EXTRACTED/scuttler.app/Contents/MacOS/scuttler" >"$FRESH_LOG" 2>&1 &
 FRESH_PID=$!
 for _ in $(seq 1 200); do
   grep -q "cold start" "$FRESH_LOG" 2>/dev/null && break

@@ -435,6 +435,7 @@ mod tests {
         let items = scan(&[], false);
         let apps = items.iter().filter(|i| i.kind == ItemKind::App).count();
         let ms = t.elapsed().as_millis();
+        eprintln!("[scuttler perf] index scan: {apps} apps in {ms} ms");
         assert!(
             ms < 5_000,
             "scan took {ms} ms for {apps} apps (budget 5000 ms)"
