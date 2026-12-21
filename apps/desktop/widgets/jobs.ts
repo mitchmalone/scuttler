@@ -5,8 +5,8 @@
 // { id, type, label, settings }), complete ones only (DECISIONS 2026-11-27).
 // Three types for now:
 //
-// - github: the latest run of every active workflow in every repo you can
-//   reach, less the ones listed in Hide. Which repos have workflows is looked
+// - github: the latest run of active workflows (first 100 per repo) across
+//   up to 1,000 repos, less the ones listed in Hide. Which repos have workflows is looked
 //   up every 15 minutes; their runs are asked for on every tick with the
 //   ETag of the last answer, so an unchanged repo costs no rate limit.
 //   Credentials piggyback on the GitHub CLI (`gh auth token`) unless a token
@@ -60,6 +60,7 @@ export type Item = {
   url: string | null
   /** Shown instead of the age (e.g. "running"). */
   hint?: string | null
+  unavailable?: boolean
 }
 
 /** What one service read: its rows, or why it couldn't. */
@@ -94,7 +95,7 @@ export function manifest() {
           {
             key: 'GITHUB_HIDE',
             label: 'Hide',
-            hint: 'repos to leave out, comma separated: repo, owner/repo or owner/*',
+            hint: 'first 1,000 repos, 100 workflows each. Hide with repo, owner/repo or owner/*, comma separated',
           },
         ],
         requires: [
@@ -267,6 +268,7 @@ export function view(reads: Read[], now = Date.now()): WidgetView {
   let failing = 0
   let running = 0
   let ok = 0
+  let unavailable = 0
   const sections: WidgetSection[] = reads.map(({ service, items, error }) => {
     const rows: WidgetRow[] = ranked(items).map((i) => ({
       dot: i.tone,
@@ -278,6 +280,7 @@ export function view(reads: Read[], now = Date.now()): WidgetView {
     failing += bad
     running += items.filter((i) => i.tone === 'warn').length
     ok += items.filter((i) => i.tone === 'ok').length
+    if (error || items.some((i) => i.unavailable)) unavailable++
     if (error) rows.unshift({ dot: 'muted', text: error })
     if (!rows.length) rows.push({ dot: 'muted', text: 'nothing has run yet' })
     return {
@@ -288,12 +291,19 @@ export function view(reads: Read[], now = Date.now()): WidgetView {
   const counts = [
     failing ? `${failing} failing` : null,
     running ? `${running} running` : null,
+    unavailable ? `${unavailable} unavailable` : null,
     ok ? `${ok} ok` : null,
   ].filter(Boolean)
   return {
     icon: 'activity',
     label: failing ? String(failing) : null,
-    tone: failing ? 'error' : running ? 'warn' : 'ok',
+    tone: failing
+      ? 'error'
+      : running || (unavailable && (ok || unavailable < reads.length))
+        ? 'warn'
+        : unavailable
+          ? 'muted'
+          : 'ok',
     click: { type: 'settings', value: 'widgets' },
     card: {
       title: 'Jobs',
@@ -350,6 +360,7 @@ export type RunItem = {
   state: string
   url: string
   createdAt: string
+  stale?: string
 }
 
 /** Ids of the workflows GitHub will still run. */
@@ -423,6 +434,8 @@ export function githubItems(runs: RunItem[]): Item[] {
     tone: GH_TONES[r.state] ?? 'muted',
     at: r.createdAt || null,
     url: r.url,
+    ...(r.state === 'unknown' ? { unavailable: true } : {}),
+    ...(r.stale ? { hint: r.stale } : {}),
   }))
 }
 
@@ -474,11 +487,13 @@ export type RepoState = {
   /** The ETag `runs` was read under. */
   etag?: string | null
   runs?: RunItem[]
+  checkedAt?: number
 }
 
 /** One GitHub service's memory: what to watch, and what each repo last said. */
 export type GithubState = {
-  /** Epoch ms of the last discovery. */
+  discoveryError?: string
+  /** Epoch ms of the last complete discovery. */
   at: number
   /** The Hide list that discovery ran with. */
   hide: string
@@ -513,6 +528,25 @@ async function pooled<T, R>(
   return out
 }
 
+// Every GitHub account shares the tick's request slots, including fallback
+// reads nested inside a repo worker. Release only after the body is read.
+let inFlight = 0
+const waiting: Array<() => void> = []
+function limited(get: GhGet): GhGet {
+  return async <T>(path: string, etag?: string | null) => {
+    if (inFlight >= GH_POOL)
+      await new Promise<void>((resolve) => waiting.push(resolve))
+    else inFlight++
+    try {
+      return await get<T>(path, etag)
+    } finally {
+      const next = waiting.shift()
+      if (next) next()
+      else inFlight--
+    }
+  }
+}
+
 const sameIds = (a: number[], b: number[]) =>
   a.length === b.length && a.every((id) => b.includes(id))
 
@@ -529,6 +563,8 @@ export async function discover(
   hide: string[],
   now = Date.now(),
 ): Promise<GithubState> {
+  get = limited(get)
+  let failed = 0
   const listed: Repo[] = []
   for (let page = 1; page <= GH_REPO_PAGES; page++) {
     const res = await get<Repo[]>(
@@ -564,7 +600,7 @@ export async function discover(
         // The runs kept are the active workflows' own: a changed set is read again.
         const kept =
           old && sameIds(old.active, active)
-            ? { etag: old.etag, runs: old.runs }
+            ? { etag: old.etag, runs: old.runs, checkedAt: old.checkedAt }
             : {}
         repos[name] = {
           pushedAt,
@@ -575,10 +611,18 @@ export async function discover(
         }
       } catch (e) {
         if (e instanceof SetupNeeded) throw e
+        failed++
         if (old) repos[name] = old
       }
     },
   )
+  if (failed)
+    return {
+      at: prev?.at ?? 0,
+      hide: hide.join(','),
+      repos,
+      discoveryError: `could not read workflows for ${failed} repo${failed === 1 ? '' : 's'}`,
+    }
   return { at: now, hide: hide.join(','), repos }
 }
 
@@ -586,13 +630,16 @@ export async function discover(
  * The latest run of every active workflow in every watched repo. Each repo
  * is asked with the ETag of its last answer and its remembered runs stand
  * when GitHub says nothing changed; `state` is updated in place with what
- * came back. One unreachable repo is a grey row; all of them is the error.
+ * came back. Unreachable repos show stale runs or grey rows. If every
+ * request failed without cached runs, report the first error.
  */
 export async function pollRuns(
   get: GhGet,
   state: GithubState,
   hide: string[] = [],
+  now = Date.now(),
 ): Promise<RunItem[]> {
+  get = limited(get)
   const watched = Object.entries(state.repos).filter(
     ([name, r]) => r.active.length > 0 && !hidesRepo(hide, name),
   )
@@ -607,7 +654,10 @@ export async function pollRuns(
           `/repos/${repo}/actions/runs?per_page=${GH_RUNS_PER_REPO}`,
           r.runs ? r.etag : null,
         )
-        if (!res.fresh) return r.runs ?? []
+        if (!res.fresh) {
+          r.checkedAt = now
+          return r.runs ?? []
+        }
         const list = res.body.workflow_runs ?? []
         // A full page can leave out a workflow that last ran long ago
         // behind busier ones; ask for those directly.
@@ -624,11 +674,20 @@ export async function pollRuns(
           list.push(...rest.filter((run): run is WorkflowRun => run != null))
         }
         r.runs = latestPerWorkflow(repo, list, new Set(r.active))
+        r.checkedAt = now
         r.etag = res.etag
         return r.runs
       } catch (e) {
         if (e instanceof SetupNeeded) throw e
         firstError ??= e
+        if (r.runs?.length) {
+          const last = age(r.checkedAt ?? null, now)
+          return r.runs.map((run) => ({
+            ...run,
+            state: 'unknown',
+            stale: last ? `stale · ${last}` : 'stale',
+          }))
+        }
         failed++
         return [
           {
@@ -658,13 +717,19 @@ export async function githubState(
   now = Date.now(),
 ): Promise<GithubState> {
   const due =
-    !prev || prev.hide !== hide.join(',') || now - prev.at >= GH_DISCOVER_MS
+    !prev ||
+    prev.discoveryError ||
+    prev.hide !== hide.join(',') ||
+    now - prev.at >= GH_DISCOVER_MS
   if (!due) return prev
   try {
     return await discover(get, prev, hide, now)
   } catch (e) {
     if (e instanceof SetupNeeded || !prev) throw e
-    return prev
+    return {
+      ...prev,
+      discoveryError: `repo discovery failed: ${e instanceof Error ? e.message : String(e)}`,
+    }
   }
 }
 
@@ -730,7 +795,7 @@ function ghGet(token: string): GhGet {
   }
 }
 
-async function readGithub(service: Service): Promise<Item[]> {
+async function readGithub(service: Service, cache: Cache): Promise<Read> {
   const token = service.settings.GITHUB_TOKEN || (await ghCliToken())
   if (!token) {
     throw new SetupNeeded(
@@ -740,13 +805,19 @@ async function readGithub(service: Service): Promise<Item[]> {
   }
   const get = ghGet(token)
   const hide = parseList(service.settings.GITHUB_HIDE)
-  const cache = readCache()
   const state = await githubState(get, cache.github[service.id], hide)
   try {
-    return githubItems(await pollRuns(get, state, hide))
+    const last = state.at ? age(state.at, Date.now()) : null
+    return {
+      service,
+      items: githubItems(await pollRuns(get, state, hide)),
+      error:
+        state.discoveryError && last
+          ? `${state.discoveryError} · last complete scan ${last} ago`
+          : state.discoveryError,
+    }
   } finally {
     cache.github[service.id] = state
-    writeCache(cache)
   }
 }
 
@@ -1040,7 +1111,6 @@ const readVercel = (service: Service): Promise<Item[]> =>
 // ---- the tick -----------------------------------------------------------
 
 const SOURCES: Record<string, (s: Service) => Promise<Item[]>> = {
-  github: readGithub,
   dagu: readDagu,
   vercel: readVercel,
 }
@@ -1050,17 +1120,23 @@ export async function readAll(
   services: Service[],
   sources = SOURCES,
 ): Promise<Read[]> {
-  return Promise.all(
+  const cache =
+    sources === SOURCES && services.some((s) => s.type === 'github')
+      ? readCache()
+      : null
+  const reads = await Promise.all(
     services.map(async (service): Promise<Read> => {
-      const source = sources[service.type]
-      if (!source) {
-        return {
-          service,
-          items: [],
-          error: `unknown service type ${service.type}`,
-        }
-      }
       try {
+        if (cache && service.type === 'github')
+          return await readGithub(service, cache)
+        const source = sources[service.type]
+        if (!source) {
+          return {
+            service,
+            items: [],
+            error: `unknown service type ${service.type}`,
+          }
+        }
         return { service, items: await source(service) }
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e)
@@ -1072,6 +1148,8 @@ export async function readAll(
       }
     }),
   )
+  if (cache) writeCache(cache)
+  return reads
 }
 
 if (import.meta.main) {

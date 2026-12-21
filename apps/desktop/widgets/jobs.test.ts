@@ -1,3 +1,6 @@
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 
 import * as jobs from './jobs'
@@ -149,7 +152,7 @@ describe('jobs: the view', () => {
       ],
       NOW,
     )
-    expect(v.tone).toBe('ok')
+    expect(v.tone).toBe('warn')
     expect(v.card?.sections?.[0]?.rows).toEqual([
       { dot: 'muted', text: 'Dagu rejected the API key' },
     ])
@@ -330,6 +333,118 @@ describe('jobs: github discovery and polling', () => {
     workflows: 1,
     active: [1],
     ...over,
+  })
+
+  it('never shows an outage as a healthy empty account', () => {
+    const result = jobs.view([
+      { service: service('github'), items: [], error: 'offline' },
+    ])
+    expect(result.tone).toBe('muted')
+    expect(result.card?.subtitle).toContain('unavailable')
+  })
+
+  it('flags failed workflow discovery and retries next tick', async () => {
+    const down = github({
+      '/user/repos': { body: [{ full_name: 'me/app' }] },
+      '/repos/me/app/actions/workflows': new Error('offline'),
+    })
+    const state = await jobs.discover(down.get, undefined, [], NOW)
+    expect(state.discoveryError).toContain('1 repo')
+    const up = github({ '/user/repos': { body: [] } })
+    expect(await jobs.githubState(up.get, state, [], NOW + 60000)).toEqual({
+      repos: {},
+      at: NOW + 60000,
+      hide: '',
+    })
+  })
+
+  it('marks cached runs stale with the time last checked', async () => {
+    const state: jobs.GithubState = {
+      at: NOW,
+      hide: '',
+      repos: { 'me/app': repo() },
+    }
+    const route = '/repos/me/app/actions/runs'
+    await jobs.pollRuns(
+      github({ [route]: { body: { workflow_runs: [run(1, 'success')] } } }).get,
+      state,
+      [],
+      NOW,
+    )
+    const items = jobs.githubItems(
+      await jobs.pollRuns(
+        github({ [route]: new Error('offline') }).get,
+        state,
+        [],
+        NOW + 60000,
+      ),
+    )
+    expect(items[0]).toMatchObject({ tone: 'muted', hint: 'stale · 1m' })
+    expect(jobs.view([{ service: service('github'), items }]).tone).toBe(
+      'muted',
+    )
+    expect(state.repos['me/app']?.runs?.[0]?.state).toBe('success')
+  })
+
+  it('bounds fallback requests across simultaneous accounts', async () => {
+    let active = 0,
+      peak = 0
+    const get = (async (path: string) => {
+      active++
+      peak = Math.max(active, peak)
+      await new Promise((resolve) => setTimeout(resolve, 1))
+      active--
+      return {
+        fresh: true,
+        etag: null,
+        body: {
+          workflow_runs: path.includes('per_page=100')
+            ? Array(100).fill(run(1, 'success'))
+            : [],
+        },
+      }
+    }) as jobs.GhGet
+    const poll = () =>
+      jobs.pollRuns(get, {
+        at: 0,
+        hide: '',
+        repos: Object.fromEntries(
+          Array.from({ length: 8 }, (_, i) => [
+            'me/r' + i,
+            repo({ active: [1, 2, 3, 4, 5, 6, 7, 8] }),
+          ]),
+        ),
+      })
+    await Promise.all([poll(), poll()])
+    expect(peak).toBeLessThanOrEqual(24)
+  })
+
+  it('keeps both services in one tick cache and shows failed discovery', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'jobs-cache-'))
+    try {
+      vi.stubEnv('XDG_CACHE_HOME', dir)
+      vi.stubGlobal('fetch', async (url: string) =>
+        url.includes('/user/repos')
+          ? Response.json([{ full_name: 'me/app' }])
+          : new Response('', { status: 503 }),
+      )
+      const reads = await jobs.readAll(
+        ['a', 'b'].map((id) => ({
+          ...service('github', id, { GITHUB_TOKEN: 'fixture' }),
+          id,
+        })),
+      )
+      const cache = JSON.parse(
+        readFileSync(join(dir, 'scuttler/widgets/jobs.json'), 'utf8'),
+      )
+      expect(Object.keys(cache.github).sort()).toEqual(['a', 'b'])
+      expect(jobs.view(reads).tone).toBe('muted')
+      expect(reads[0]?.error).toContain('1 repo')
+    } finally {
+      vi.unstubAllGlobals()
+      vi.unstubAllEnvs()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 
   it('hides by repo, owner/repo or owner/*, whatever the case', () => {
@@ -635,7 +750,10 @@ describe('jobs: github discovery and polling', () => {
   it('keeps watching what it knew when a discovery fails', async () => {
     const prev: jobs.GithubState = { at: 0, hide: '', repos: {} }
     const down = github({ '/user/repos': new Error('offline') })
-    expect(await jobs.githubState(down.get, prev, [], 1e12)).toBe(prev)
+    expect(await jobs.githubState(down.get, prev, [], 1e12)).toMatchObject({
+      ...prev,
+      discoveryError: expect.stringContaining('offline'),
+    })
     await expect(
       jobs.githubState(down.get, undefined, [], 1e12),
     ).rejects.toThrow('offline')
