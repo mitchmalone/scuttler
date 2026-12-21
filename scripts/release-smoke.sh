@@ -18,6 +18,8 @@ verify() {
 verify "$new"
 xcrun stapler validate "$new"
 
+# macOS Bash 3.2 can continue past failed commands in a subshell function.
+# Exit explicitly on each failed startup check, including the budget boundary.
 boot() (
   export HOME="$root/$2"
   export XDG_CONFIG_HOME="$HOME/.config" XDG_CACHE_HOME="$HOME/.cache"
@@ -34,15 +36,18 @@ boot() (
   done
   sleep 2
   cat "$log"
-  kill -0 "$pid"
+  kill -0 "$pid" || exit 1
   if grep -Ei 'hotkey registration failed|panicked' "$log"; then exit 1; fi
   cold=$(sed -n 's/.*cold start \([0-9]*\)ms.*/\1/p' "$log")
-  [[ "$cold" =~ ^[0-9]+$ ]]
+  [[ "$cold" =~ ^[0-9]+$ ]] || exit 1
   if [[ "$2" == fresh ]]; then
-    ((cold < 1000))
-    jq -e '.setupPending == true' "$HOME/.config/scuttler/config.json"
+    if ((cold >= 1000)); then
+      echo "fresh profile cold start took ${cold}ms, expected under 1000ms" >&2
+      exit 1
+    fi
+    jq -e '.setupPending == true' "$HOME/.config/scuttler/config.json" || exit 1
   fi
-  grep -q 'plugin(s):' "$HOME/Library/Logs/scuttler.log"
+  grep -q 'plugin(s):' "$HOME/Library/Logs/scuttler.log" || exit 1
 )
 boot "$new" fresh
 boot "$app" upgrade
