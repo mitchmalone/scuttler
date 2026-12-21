@@ -255,6 +255,8 @@ pub struct Config {
     pub search_fallback: String,
     /// Opt-in: index browser bookmarks (Chrome-family + Safari) as results. Default off.
     pub index_bookmarks: bool,
+    /// Record future copies in local history. Pausing preserves existing entries.
+    pub clipboard_history: bool,
     /// Active theme: a built-in name (scuttler, dracula, terminal) or a key of `themes`.
     /// Resolution and the token model live frontend-side (src/lib/themes.ts).
     pub theme: String,
@@ -402,6 +404,7 @@ impl Default for Config {
             shortcuts: std::collections::HashMap::new(),
             search_fallback: "https://www.google.com/search?q={query}".into(),
             index_bookmarks: false,
+            clipboard_history: true,
             theme: "scuttler".into(),
             themes: std::collections::HashMap::new(),
             bar: BarConfig::default(),
@@ -851,10 +854,14 @@ pub fn watch(app: AppHandle) {
                     {
                         crate::indexer::refresh(&app);
                     }
+                    crate::clipboard::configure(&app, new_config.clipboard_history);
                     crate::agents::configure(&new_config.agents);
                     crate::appearance::configure(new_config.focus_wallpaper.enabled);
                     crate::usage::configure(&new_config.agents);
                     crate::selfupdate::configure(&new_config.updates);
+                    crate::updates::configure(
+                        !new_config.plugins.disabled.iter().any(|id| id == "updates"),
+                    );
                     crate::plugins::configure(&app, &new_config.plugins.disabled);
                     if old.bar.enabled != new_config.bar.enabled {
                         crate::bar::set_enabled(&app, new_config.bar.enabled);
@@ -1004,6 +1011,20 @@ mod tests {
     fn with_link_refuses_malformed_json() {
         assert!(with_link(r#"{"hotkey": "Cmd+Space",,}"#, link("b")).is_err());
         assert!(with_link("", link("b")).is_err());
+    }
+
+    #[test]
+    fn clipboard_recording_can_be_paused_without_changing_old_configs() {
+        assert!(
+            serde_json::from_str::<Config>("{}")
+                .unwrap()
+                .clipboard_history
+        );
+        assert!(
+            !serde_json::from_str::<Config>(r#"{"clipboardHistory":false}"#)
+                .unwrap()
+                .clipboard_history
+        );
     }
 
     #[test]

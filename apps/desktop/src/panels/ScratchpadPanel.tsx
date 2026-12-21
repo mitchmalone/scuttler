@@ -25,6 +25,7 @@ export interface ScratchpadPanelProps {
   onRename: (from: string, to: string) => void
   onDelete: (name: string) => void
   onCopy: (text: string) => void
+  onRetry?: () => void
   onHide: () => void
 }
 
@@ -40,6 +41,7 @@ export function ScratchpadPanel({
   onDelete,
   onCopy,
   onHide,
+  onRetry,
 }: ScratchpadPanelProps) {
   const [active, setActive] = useState(() => latestPad(pads))
   const [preview, setPreview] = useState(false)
@@ -127,6 +129,9 @@ export function ScratchpadPanel({
     if (/^[1-9]$/.test(key)) {
       e.preventDefault()
       select(Number(key) - 1)
+    } else if (key === 's') {
+      e.preventDefault()
+      onRetry?.()
     } else if (key === 't') {
       e.preventDefault()
       create()
@@ -262,15 +267,15 @@ export function ScratchpadPanel({
       )}
 
       <div className="tui scratchpad-foot">
-        {error ? (
-          <span className="scratchpad-error">{error}</span>
-        ) : confirming && pad ? (
+        {confirming && pad ? (
           <KeyHints
             hints={[
               { keys: '⌘W', label: `again deletes "${pad.name}"` },
               { keys: 'esc', label: 'keep' },
             ]}
           />
+        ) : error ? (
+          <span className="scratchpad-error">{error}</span>
         ) : (
           <KeyHints
             hints={[

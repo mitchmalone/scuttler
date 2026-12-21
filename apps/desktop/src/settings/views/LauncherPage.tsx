@@ -39,6 +39,20 @@ export function LauncherPage({ config, set }: PageProps) {
         </Row>
       </Section>
 
+      <Section title="Clipboard">
+        <Row
+          label="Record clipboard history"
+          cfg="clipboardHistory"
+          hint="Keep up to 200 text copies locally. Pausing keeps saved entries. Type clip clear to erase them. Clipboard links still read the current copy on Enter."
+        >
+          <Toggle
+            label="Record clipboard history"
+            checked={config.clipboardHistory}
+            onChange={(on) => set('clipboardHistory', on)}
+          />
+        </Row>
+      </Section>
+
       <Section title="Scratchpad">
         <Row
           label="Scratchpad hotkey"

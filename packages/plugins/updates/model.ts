@@ -143,7 +143,7 @@ export interface Superseded {
   /** The old app was running at the last check or press: the row asks the
    * user to quit it. scuttler never quits it. */
   running: boolean
-  /** The same thing by hand: what `c` copies. */
+  /** Reveal in Finder for beta apps only. */
   command: string
   /** Why the last move to the Trash failed. */
   error?: string | null
@@ -875,10 +875,11 @@ export function ledgerRows(
 
 /** The command a row would run — what `c` copies and `t` hands to the
  * terminal. */
-export function rowCommand(row: PanelRow): string {
+export function rowCommand(row: PanelRow): string | null {
   if (row.kind === 'broken') return brokenCommand(row.group)
   if (row.kind === 'migrate') return `brew migrate ${row.migration.from}`
-  if (row.kind === 'superseded') return row.entry.command
+  if (row.kind === 'superseded')
+    return row.entry.action === 'trash' ? row.entry.command : null
   return row.kind === 'item' || row.kind === 'dismissed'
     ? row.item.upgradeCommand
     : row.source.upgradeCommand

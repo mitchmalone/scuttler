@@ -10,8 +10,8 @@
 //! exception since 2026-09-16: the `scuttler` source (selfupdate.rs) reads the
 //! public GitHub Releases feed, sending nothing about the user. And one more
 //! since 2026-12-03: the App Store row asks Apple's lookup which installed
-//! apps were replaced by a new app (superseded.rs), sending their App Store
-//! ids and nothing else, once a day, on its own thread.
+//! apps have an available successor (superseded.rs), sending only known
+//! successor ids once a day from the App Store worker.
 
 use std::collections::{BTreeMap, VecDeque};
 use std::io::{BufRead, Read};
@@ -141,6 +141,9 @@ pub struct UpgradeJob {
     pub source: String,
     pub item: Option<String>,
     pub command: String,
+    /// Original approval, retained through the queue for native verification.
+    #[serde(skip)]
+    replacement: Option<Superseded>,
 }
 
 /// An upgrade running (or finished) inside the app rather than a terminal —
@@ -238,6 +241,11 @@ pub struct UpdateItem {
 }
 
 static REPORT: Mutex<Option<UpdatesReport>> = Mutex::new(None);
+/// Odd generations are active. A disable/re-enable invalidates every older scan.
+static GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+fn active(generation: u64) -> bool {
+    generation % 2 == 1 && GENERATION.load(Ordering::SeqCst) == generation
+}
 static REFRESHING: AtomicBool = AtomicBool::new(false);
 
 /// The panel-owned upgrade runner: one child at a time, a queue behind it,
@@ -390,6 +398,9 @@ impl Runner {
 /// run or any row is due. Never blocks — the bar's 1 Hz snapshot always
 /// reads the cache.
 pub fn report() -> UpdatesReport {
+    if !active(GENERATION.load(Ordering::SeqCst)) {
+        return UpdatesReport::default();
+    }
     if report_due(REPORT.lock().unwrap().as_ref(), now_secs()) {
         kick(false);
     }
@@ -780,6 +791,7 @@ fn jobs_for(source: &str, item: Option<&str>) -> Result<Vec<UpgradeJob>, String>
                 .items
                 .iter()
                 .map(|i| UpgradeJob {
+                    replacement: None,
                     source: source.to_owned(),
                     item: Some(i.name.clone()),
                     command: i.upgrade_command.clone(),
@@ -798,6 +810,7 @@ fn jobs_for(source: &str, item: Option<&str>) -> Result<Vec<UpgradeJob>, String>
         None => format!("unknown update source: {source}"),
     })?;
     Ok(vec![UpgradeJob {
+        replacement: None,
         source: source.to_owned(),
         item: item
             .filter(|_| source != crate::selfupdate::SOURCE_ID)
@@ -859,11 +872,24 @@ fn pump(runner: &mut Runner) {
     let out_h = tail_lines(child.stdout.take(), job.source.clone());
     let err_h = tail_lines(child.stderr.take(), job.source.clone());
     std::thread::spawn(move || {
-        let status = child.wait();
+        let mut code = child.wait().ok().and_then(|status| status.code());
         let _ = out_h.join();
         let _ = err_h.join();
+        if let Some(entry) = &job.replacement {
+            if let Some((_, pid)) = RUNNER.lock().unwrap().current.as_mut() {
+                *pid = None;
+            }
+            if code == Some(0) {
+                code = match remove_confirmed(entry) {
+                    Ok(exit) => exit,
+                    Err(why) => {
+                        RUNNER.lock().unwrap().push_tail(why);
+                        Some(1)
+                    }
+                };
+            }
+        }
         let mut runner = RUNNER.lock().unwrap();
-        let code = status.ok().and_then(|s| s.code());
         runner.finish(code);
         let landed = (code == Some(0)).then(|| job.item.clone()).flatten();
         let replaced = job.source == superseded::SOURCE_ID;
@@ -986,6 +1012,11 @@ pub fn cancel_upgrade() {
     let dropped = runner.queue.len() as u32;
     runner.queue.clear();
     runner.batch.total = runner.batch.total.saturating_sub(dropped);
+    if let Some((run, None)) = runner.current.as_mut() {
+        if run.source == superseded::SOURCE_ID && run.finished_at == 0 {
+            run.cancelled = true;
+        }
+    }
     if let Some((run, Some(pid))) = runner.current.as_mut() {
         run.cancelled = true;
         let pid = *pid;
@@ -1126,6 +1157,10 @@ fn drop_item(source: &str, name: &str) {
 /// cached report: after each job, so the bar follows the batch instead of
 /// waiting for it to drain.
 fn recheck_source(id: &str) {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    if !active(generation) {
+        return;
+    }
     let Some(def) = SOURCES.iter().find(|d| d.id == id) else {
         return;
     };
@@ -1133,8 +1168,11 @@ fn recheck_source(id: &str) {
         return;
     };
     std::thread::spawn(move || {
-        let fresh = check_source(def, &bin);
+        let fresh = check_source(def, &bin, generation);
         if let Some(report) = REPORT.lock().unwrap().as_mut() {
+            if !active(generation) {
+                return;
+            }
             if let Some(row) = report.sources.iter_mut().find(|s| s.id == fresh.id) {
                 *row = fresh;
             }
@@ -1153,9 +1191,16 @@ pub fn refresh() {
 /// short fuse (brew takes a minute or two; a long cask install, longer)
 /// instead of leaving the old count in the bar until the next interval.
 pub fn refresh_after_upgrade() {
-    std::thread::spawn(|| {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    if !active(generation) {
+        return;
+    }
+    std::thread::spawn(move || {
         for secs in [90, 300, 900] {
             std::thread::sleep(Duration::from_secs(secs));
+            if !active(generation) {
+                return;
+            }
             kick(true);
         }
     });
@@ -1210,26 +1255,46 @@ pub fn item_command(source: &str, item: &str) -> Option<String> {
         .map(|i| i.upgrade_command.clone())
 }
 
-/// Kick the first scan at launch (lib.rs setup) so the cache is warm by the
-/// time anything reads it.
-pub fn start() {
-    kick(true);
+/// Called at boot and on configuration changes. Serialize with publication.
+pub fn configure(enabled: bool) {
+    let mut report = REPORT.lock().unwrap();
+    if (GENERATION.load(Ordering::SeqCst) % 2 == 1) == enabled {
+        return;
+    }
+    GENERATION.fetch_add(1, Ordering::SeqCst);
+    *report = None;
+    drop(report);
+    if enabled {
+        kick(true);
+    } else {
+        TRASH_ERRORS.lock().unwrap().clear();
+        *DISMISSALS.lock().unwrap() = None;
+        *BREW_PREFIX.lock().unwrap() = None;
+    }
 }
 
 /// Refresh in the background: every present source when `force`, else only
 /// the rows that are due (or new). No-op while a refresh is in flight.
 fn kick(force: bool) {
-    if REFRESHING.swap(true, Ordering::SeqCst) {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    if !active(generation) || REFRESHING.swap(true, Ordering::SeqCst) {
         return;
     }
     std::thread::spawn(move || {
         let prev = REPORT.lock().unwrap().clone();
-        let report = scan(prev.as_ref(), force);
+        let report = scan(prev.as_ref(), force, generation);
         if force || moved(prev.as_ref(), &report) {
             crate::logbook::breadcrumb("updates", &summary(&report));
         }
-        *REPORT.lock().unwrap() = Some(report);
+        let mut slot = REPORT.lock().unwrap();
+        if active(generation) {
+            *slot = Some(report);
+        }
         REFRESHING.store(false, Ordering::SeqCst);
+        drop(slot);
+        if !active(generation) {
+            kick(true);
+        }
     });
 }
 
@@ -1529,7 +1594,7 @@ enum Row {
 /// previous report) runs on its own thread, in parallel; the rest keep their
 /// last row. The report is assembled once every check has finished (or timed
 /// out), in table order.
-fn scan(prev: Option<&UpdatesReport>, force: bool) -> UpdatesReport {
+fn scan(prev: Option<&UpdatesReport>, force: bool, generation: u64) -> UpdatesReport {
     let now = now_secs();
     let keep = |id: &str| {
         prev.and_then(|r| r.sources.iter().find(|s| s.id == id))
@@ -1538,16 +1603,19 @@ fn scan(prev: Option<&UpdatesReport>, force: bool) -> UpdatesReport {
     };
     let rows: Vec<Row> = SOURCES
         .iter()
+        .take_while(|_| active(generation))
         .filter_map(|def| locate(def.binary).map(|bin| (def, bin)))
         .map(|(def, bin)| match keep(def.id) {
             Some(row) => Row::Kept(Box::new(row)),
-            None => Row::Checking(std::thread::spawn(move || check_source(def, &bin))),
+            None => Row::Checking(std::thread::spawn(move || {
+                check_source(def, &bin, generation)
+            })),
         })
         .collect();
     let mut sources: Vec<UpdateSource> = Vec::new();
     // scuttler itself first (selfupdate.rs); absent from dev/unsigned builds
     // and when `config.updates.checkSelf` is off — off means no request.
-    if crate::selfupdate::eligible() {
+    if active(generation) && crate::selfupdate::eligible() {
         sources.push(keep(crate::selfupdate::SOURCE_ID).unwrap_or_else(crate::selfupdate::check));
     }
     sources.extend(rows.into_iter().filter_map(|row| match row {
@@ -1565,9 +1633,13 @@ fn scan(prev: Option<&UpdatesReport>, force: bool) -> UpdatesReport {
 /// pnpm exits non-zero when packages are outdated — that's not an error, so
 /// the parser is tried on stdout regardless of exit status; a parse failure
 /// (or a timeout) is what makes a source `error`.
-fn check_source(def: &'static SourceDef, bin: &Path) -> UpdateSource {
+fn check_source(def: &'static SourceDef, bin: &Path, generation: u64) -> UpdateSource {
+    if !active(generation) {
+        return UpdateSource::default();
+    }
     let mut migrations = Vec::new();
-    let (items, error) = match run_check(bin, def.args, CHECK_TIMEOUT) {
+    let (items, error) = match run_check_with_status(bin, def.args, def.id == "pnpm", CHECK_TIMEOUT)
+    {
         Err(e) => (Vec::new(), Some(e)),
         Ok((stdout, stderr)) => {
             if def.id == BREW {
@@ -1579,8 +1651,11 @@ fn check_source(def: &'static SourceDef, bin: &Path) -> UpdateSource {
             }
         }
     };
+    if !active(generation) {
+        return UpdateSource::default();
+    }
     let (superseded, superseded_error) = if def.id == MAS {
-        check_superseded(bin)
+        check_superseded(bin, generation)
     } else {
         (Vec::new(), None)
     };
@@ -1611,14 +1686,8 @@ fn check_source(def: &'static SourceDef, bin: &Path) -> UpdateSource {
 
 /// The App Store source id: the one source that carries superseded apps.
 const MAS: &str = "mas";
-/// What `mas list` said at the last check: the lookup thread and a click
-/// read it instead of running mas again.
-static INSTALLED: Mutex<Vec<superseded::Installed>> = Mutex::new(Vec::new());
-/// The App Store lookup's answers (`superseded::StoreCache`), read from the
-/// state dir on first use.
-static STORE: Mutex<Option<superseded::StoreCache>> = Mutex::new(None);
-/// A lookup pass is in flight.
-static LOOKING: AtomicBool = AtomicBool::new(false);
+/// Serialize the single catalog request across a scan and a post-upgrade check.
+static LOOKUP: Mutex<()> = Mutex::new(());
 /// A move to the Trash is in flight.
 static TRASHING: AtomicBool = AtomicBool::new(false);
 /// Why a row's move to the Trash failed, by key, until its next try: kept
@@ -1629,49 +1698,36 @@ fn store_cache_path() -> PathBuf {
     crate::config::state_dir().join("appstore-lookup.json")
 }
 
-/// Run `f` over the lookup cache. Under `cargo test` it starts empty and is
-/// never read from or written to this Mac's state.
-fn with_store<T>(f: impl FnOnce(&mut superseded::StoreCache) -> T) -> T {
-    let mut guard = STORE.lock().unwrap();
-    let cache = guard.get_or_insert_with(|| {
-        if cfg!(test) {
-            superseded::StoreCache::default()
-        } else {
-            superseded::load_cache(&store_cache_path())
-        }
-    });
-    f(cache)
-}
-
-/// The App Store check's second half: `mas list --json`, the superseded apps
-/// it shows, and a lookup pass started behind it when one is due. The error
-/// is this half's own; the row's `error` stays `mas outdated`'s.
-fn check_superseded(bin: &Path) -> (Vec<Superseded>, Option<String>) {
+/// Resolve the catalog on the App Store worker before publishing the row.
+/// The lookup can no longer finish early and patch an older report.
+fn check_superseded(bin: &Path, generation: u64) -> (Vec<Superseded>, Option<String>) {
     let installed = match run_check(bin, &["list", "--json"], CHECK_TIMEOUT) {
         Ok((stdout, _)) => superseded::parse_mas_list(&stdout),
         Err(e) => return (Vec::new(), Some(format!("mas list: {e}"))),
     };
-    *INSTALLED.lock().unwrap() = installed.clone();
-    let found = superseded_now(&installed);
-    start_lookup(installed);
-    found
-}
-
-/// Detection over what is known now, then the three things only this Mac
-/// can say: a row whose old bundle is no longer on disk is dropped (Spotlight
-/// trails an uninstall), whether each old app is running, and the last
-/// Trash failure.
-fn superseded_now(installed: &[superseded::Installed]) -> (Vec<Superseded>, Option<String>) {
+    if !active(generation) {
+        return (vec![], None);
+    }
     let betas = superseded::beta_xcodes(Path::new("/Applications"));
-    let (mut found, error) = with_store(|cache| {
-        (
-            superseded::detect(installed, cache, &betas),
-            cache
-                .error
-                .as_ref()
-                .map(|why| format!("App Store lookup failed: {why}")),
-        )
-    });
+    let mut cache = superseded::StoreCache::default();
+    if !cfg!(test) && !superseded::candidates(&installed).is_empty() {
+        let _guard = LOOKUP.lock().unwrap();
+        if !active(generation) {
+            return (vec![], None);
+        }
+        cache = superseded::load_cache(&store_cache_path());
+        let requests =
+            superseded::lookup_pass(&installed, &mut cache, now_secs(), &superseded::fetch);
+        if requests > 0 && active(generation) {
+            if let Err(e) = superseded::save_cache(&store_cache_path(), &cache) {
+                crate::logbook::breadcrumb("updates", &format!("could not save the lookup: {e}"));
+            }
+        }
+    }
+    let mut found = superseded::detect(&installed, &cache, &betas);
+    let error = cache
+        .error
+        .map(|why| format!("App Store lookup failed: {why}"));
     found.retain(|s| s.path.as_deref().is_none_or(|p| Path::new(p).exists()));
     let errors = TRASH_ERRORS.lock().unwrap();
     for entry in &mut found {
@@ -1686,43 +1742,6 @@ fn is_running(entry: &Superseded) -> bool {
         .path
         .as_deref()
         .is_some_and(|path| crate::app_bundles::is_running(entry.bundle_id.as_deref(), path))
-}
-
-/// Ask the App Store which installed apps were replaced, when the cache says
-/// it is time (once a day; thirty minutes after a failure): on its own
-/// thread, never the check's. The fresh answer is saved and put on the
-/// cached App Store row. Never under `cargo test`.
-fn start_lookup(installed: Vec<superseded::Installed>) {
-    let now = now_secs();
-    if cfg!(test) || !with_store(|cache| superseded::lookup_due(&installed, cache, now)) {
-        return;
-    }
-    if LOOKING.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    std::thread::spawn(move || {
-        let mut cache = with_store(|cache| cache.clone());
-        let requests = superseded::lookup_pass(&installed, &mut cache, now, &superseded::fetch);
-        crate::logbook::breadcrumb(
-            "updates",
-            &match &cache.error {
-                Some(why) => format!("App Store lookup failed after {requests} request(s): {why}"),
-                None => format!("App Store lookup: {requests} request(s)"),
-            },
-        );
-        if let Err(e) = superseded::save_cache(&store_cache_path(), &cache) {
-            crate::logbook::breadcrumb("updates", &format!("could not save the lookup: {e}"));
-        }
-        with_store(|current| *current = cache);
-        let (found, error) = superseded_now(&installed);
-        if let Some(report) = REPORT.lock().unwrap().as_mut() {
-            if let Some(row) = report.sources.iter_mut().find(|s| s.id == MAS) {
-                row.superseded = found;
-                row.superseded_error = error;
-            }
-        }
-        LOOKING.store(false, Ordering::SeqCst);
-    });
 }
 
 /// One superseded row of the cached report.
@@ -1771,16 +1790,67 @@ fn replace_access_of_report() -> Option<AdminAccess> {
         .replace_admin
 }
 
+fn bundle_matches(app: &superseded::Installed) -> bool {
+    app.path
+        .as_deref()
+        .and_then(|path| superseded::read_bundle(Path::new(path)))
+        .is_some_and(|bundle| {
+            Some(&bundle.bundle_id) == app.bundle_id.as_ref() && bundle.version == app.version
+        })
+}
+
+/// Second stage of the approved job. Never put an unconditional uninstall in
+/// the shell command. Check both bundles after the queue and install wait.
+fn remove_confirmed(entry: &Superseded) -> Result<Option<i32>, String> {
+    let mas = crate::sudoers::MAS_COPY;
+    let (list, _) = run_check(Path::new(mas), &["list", "--json"], CHECK_TIMEOUT)?;
+    let installed = superseded::parse_mas_list(&list);
+    let mut runner = RUNNER.lock().unwrap();
+    let Some((run, pid)) = runner.current.as_mut().filter(|(run, _)| {
+        !run.cancelled
+            && run.source == superseded::SOURCE_ID
+            && run.item.as_ref() == Some(&entry.key)
+    }) else {
+        return Err("replacement cancelled".into());
+    };
+    let old = superseded::confirmed_old_id(entry, &installed, bundle_matches, |app| {
+        app.path
+            .as_deref()
+            .is_none_or(|path| crate::app_bundles::is_running(None, path))
+    })
+    .ok_or("apps changed or running, refresh before trying again")?;
+    let mut child = Command::new("/usr/bin/sudo")
+        .args(["-n", mas, "uninstall", &old.to_string()])
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
+        .map_err(|e| format!("uninstall: {e}"))?;
+    let child_id = child.id();
+    *pid = Some(child_id);
+    let started_at = run.started_at;
+    runner.push_tail(format!("removing {} {}", entry.name, entry.old_version));
+    drop(runner);
+    std::thread::spawn(move || watchdog(child_id, started_at));
+    let out = tail_lines(child.stdout.take(), superseded::SOURCE_ID.into());
+    let err = tail_lines(child.stderr.take(), superseded::SOURCE_ID.into());
+    let status = child.wait().map_err(|e| format!("uninstall: {e}"))?;
+    let _ = out.join();
+    let _ = err.join();
+    Ok(status.code())
+}
+
 /// The sheet's line for a superseded row.
 fn supersede_reason(entry: &Superseded) -> String {
     match entry.action {
         Action::Switch => format!(
-            "replace {} {} with {}",
-            entry.name, entry.old_version, entry.new_version
+            "replace {} {} with {} {}",
+            entry.name, entry.old_version, entry.new_name, entry.new_version
         ),
         _ => format!(
-            "remove {} {}, which {} replaces",
-            entry.name, entry.old_version, entry.new_version
+            "remove {} {}, which {} {} replaces",
+            entry.name, entry.old_version, entry.new_name, entry.new_version
         ),
     }
 }
@@ -1837,8 +1907,9 @@ pub fn supersede(key: &str) -> Result<(), String> {
     let reason = supersede_reason(&entry);
     request_approval(
         vec![UpgradeJob {
+            replacement: Some(entry.clone()),
             source: superseded::SOURCE_ID.to_owned(),
-            item: Some(entry.key),
+            item: Some(entry.key.clone()),
             command,
         }],
         reason,
@@ -1854,14 +1925,20 @@ fn trash_superseded(entry: Superseded) {
         return;
     }
     std::thread::spawn(move || {
-        let installed = INSTALLED.lock().unwrap().clone();
+        let mut installed = locate("mas")
+            .and_then(|bin| run_check(&bin, &["list", "--json"], CHECK_TIMEOUT).ok())
+            .map(|(stdout, _)| superseded::parse_mas_list(&stdout))
+            .unwrap_or_default();
+        installed.retain(bundle_matches);
         let betas: Vec<superseded::Bundle> = superseded::beta_xcodes(Path::new("/Applications"))
             .into_iter()
             .filter(|b| Some(b.path.as_str()) == entry.path.as_deref())
             .collect();
         let still = superseded::detect(&installed, &superseded::StoreCache::default(), &betas)
             .into_iter()
-            .find(|s| s.action == Action::Trash)
+            .find(|s| {
+                s.action == Action::Trash && s.old_version == entry.old_version && !is_running(s)
+            })
             .and_then(|s| s.path);
         let result = match still {
             Some(path) => crate::app_bundles::trash(&path).map(|()| path),
@@ -1942,6 +2019,7 @@ pub fn migrate(name: &str) -> Result<(), String> {
         return Err("an upgrade is running".to_string());
     }
     runner.enqueue(vec![UpgradeJob {
+        replacement: None,
         source: BREW.to_owned(),
         item: Some(name.to_owned()),
         command: format!("brew migrate {name}"),
@@ -2204,52 +2282,80 @@ fn check_path(bin: &Path) -> std::ffi::OsString {
 
 // ---- running the check command ------------------------------------------
 
-/// Run a child to completion or `timeout`, capturing both streams regardless
-/// of exit status (unlike widgets::run — several of these tools exit
-/// non-zero on a normal "there are updates" result). Both pipes drain on
-/// their own threads so a chatty child can't wedge on a full pipe.
 fn run_check(bin: &Path, args: &[&str], timeout: Duration) -> Result<(String, String), String> {
-    let mut cmd = Command::new(bin);
-    cmd.args(args);
-    for (k, v) in check_env(bin) {
-        cmd.env(k, v);
-    }
-    let mut child = cmd
+    run_check_with_status(bin, args, false, timeout)
+}
+
+/// pnpm alone returns 1 for outdated packages. Every other failure must be
+/// visible, even when stdout would parse as an empty list.
+fn run_check_with_status(
+    bin: &Path,
+    args: &[&str],
+    allow_outdated: bool,
+    timeout: Duration,
+) -> Result<(String, String), String> {
+    let generation = GENERATION.load(Ordering::SeqCst);
+    let mut child = Command::new(bin)
+        .args(args)
+        .envs(check_env(bin))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
+        .process_group(0)
         .spawn()
         .map_err(|e| format!("spawn failed: {e}"))?;
-    let out_h = drain(child.stdout.take());
-    let err_h = drain(child.stderr.take());
+    let out = drain(child.stdout.take());
+    let err = drain(child.stderr.take());
     let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() > timeout => {
-                let _ = child.kill();
-                let _ = child.wait();
-                let _ = out_h.join();
-                let _ = err_h.join();
-                return Err(format!("timed out after {}s", timeout.as_secs()));
+    let status = loop {
+        if let Some(status) = child.try_wait().map_err(|e| format!("wait failed: {e}"))? {
+            if out.is_finished() && err.is_finished() {
+                break status;
             }
-            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
-            Err(e) => return Err(format!("wait failed: {e}")),
         }
+        let cancelled = GENERATION.load(Ordering::SeqCst) != generation;
+        if cancelled || started.elapsed() >= timeout {
+            kill_group(child.id(), "-KILL");
+            let _ = child.kill();
+            let _ = child.wait();
+            if cancelled {
+                return Err("updates disabled".into());
+            }
+            // A detached grandchild can retain a pipe. Never join after timeout.
+            return Err(format!("timed out after {}s", timeout.as_secs()));
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let collect = |reader: std::thread::JoinHandle<Result<String, String>>| {
+        reader
+            .join()
+            .map_err(|_| "check reader failed".to_string())?
+    };
+    let stdout = collect(out)?;
+    let stderr = collect(err)?;
+    let outdated = allow_outdated && status.code() == Some(1) && !stdout.trim().is_empty();
+    if !(status.success() || outdated) {
+        return Err(error_line(&stderr).unwrap_or_else(|| format!("check failed: {status}")));
     }
-    Ok((
-        out_h.join().unwrap_or_default(),
-        err_h.join().unwrap_or_default(),
-    ))
+    Ok((stdout, stderr))
 }
 
-fn drain<R: Read + Send + 'static>(pipe: Option<R>) -> std::thread::JoinHandle<String> {
+fn drain<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> std::thread::JoinHandle<Result<String, String>> {
     std::thread::spawn(move || {
+        const MAX_BYTES: u64 = 16 * 1024 * 1024;
         let mut out = String::new();
-        if let Some(mut p) = pipe {
-            let _ = p.read_to_string(&mut out);
+        let mut pipe = pipe.ok_or("missing check output")?;
+        pipe.by_ref()
+            .take(MAX_BYTES + 1)
+            .read_to_string(&mut out)
+            .map_err(|e| e.to_string())?;
+        if out.len() as u64 > MAX_BYTES {
+            let _ = std::io::copy(&mut pipe, &mut std::io::sink());
+            return Err("check output exceeded 16 MB".into());
         }
-        out
+        Ok(out)
     })
 }
 
@@ -2401,9 +2507,7 @@ fn parse_pnpm(stdout: &str) -> Result<Vec<UpdateItem>, String> {
     parse_keyed_versions(json, "pnpm update -g --latest")
 }
 
-/// pnpm's shape: `{ "<name>": { "current": …, "latest": … } }`. pnpm's exit
-/// code is not consulted — a non-zero exit with parseable JSON is the normal
-/// "there are outdated packages" result, not an error.
+/// pnpm's shape: `{ "<name>": { "current": …, "latest": … } }`.
 fn parse_keyed_versions(json: &str, upgrade: &str) -> Result<Vec<UpdateItem>, String> {
     let v: serde_json::Value = serde_json::from_str(json).map_err(|e| e.to_string())?;
     let obj = v.as_object().ok_or("expected a JSON object")?;
@@ -2676,11 +2780,11 @@ mod tests {
         assert_eq!(stall_for(superseded::SOURCE_ID), ROOT_UPGRADE_STALL);
         assert_eq!(
             supersede_reason(&superseded_pages(Action::Switch)),
-            "replace Pages 14.5 with 16.0"
+            "replace Pages 14.5 with Pages 16.0"
         );
         assert_eq!(
             supersede_reason(&superseded_pages(Action::Remove)),
-            "remove Pages 14.5, which 16.0 replaces"
+            "remove Pages 14.5, which Pages 16.0 replaces"
         );
     }
 
@@ -3045,6 +3149,43 @@ mod tests {
     }
 
     #[test]
+    fn disabled_scans_and_stale_generations_do_no_work() {
+        for generation in [0, 1, 3] {
+            assert!(!active(generation));
+            assert!(scan(None, true, generation).sources.is_empty());
+            assert_eq!(
+                check_source(&SOURCES[0], Path::new("/nonexistent"), generation),
+                UpdateSource::default()
+            );
+        }
+    }
+
+    #[test]
+    fn check_timeout_includes_inherited_output_pipes() {
+        let start = Instant::now();
+        assert!(run_check(
+            Path::new("/bin/sh"),
+            &["-c", "sleep 3 & wait"],
+            Duration::from_millis(100)
+        )
+        .is_err());
+        assert!(start.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn failed_check_does_not_report_empty_success() {
+        assert_eq!(
+            run_check(
+                Path::new("/bin/sh"),
+                &["-c", "echo offline >&2; exit 2"],
+                Duration::from_secs(2)
+            )
+            .unwrap_err(),
+            "offline"
+        );
+    }
+
+    #[test]
     fn run_check_reports_timeout() {
         let err =
             run_check(Path::new("/bin/sleep"), &["2"], Duration::from_millis(100)).unwrap_err();
@@ -3055,9 +3196,10 @@ mod tests {
     fn run_check_captures_both_streams_regardless_of_exit_code() {
         // `sh -c 'echo out; echo err >&2; exit 1'` — a non-zero exit whose
         // stdout is still meaningful, exactly pnpm's shape.
-        let (out, err) = run_check(
+        let (out, err) = run_check_with_status(
             Path::new("/bin/sh"),
             &["-c", "echo out; echo err >&2; exit 1"],
+            true,
             Duration::from_secs(5),
         )
         .unwrap();
@@ -3126,6 +3268,7 @@ mod tests {
 
     fn job(source: &str, item: Option<&str>) -> UpgradeJob {
         UpgradeJob {
+            replacement: None,
             source: source.into(),
             item: item.map(Into::into),
             command: format!("echo {source}"),
@@ -3313,6 +3456,7 @@ mod tests {
 
     fn job_with(source: &str, item: Option<&str>, command: &str) -> UpgradeJob {
         UpgradeJob {
+            replacement: None,
             source: source.into(),
             item: item.map(Into::into),
             command: command.into(),

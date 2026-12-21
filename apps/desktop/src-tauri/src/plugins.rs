@@ -361,7 +361,7 @@ pub fn service_path(id: &str) -> Option<(PathBuf, Vec<WidgetSetting>)> {
         .lock()
         .unwrap()
         .iter()
-        .find(|e| e.state.id == id)
+        .find(|e| e.state.id == id && e.state.enabled)
         .and_then(|e| e.service.clone().map(|p| (p, e.manifest.settings.clone())))
 }
 
@@ -532,7 +532,8 @@ fn mode_for(m: &PluginManifest, service: bool) -> Mode {
 }
 
 fn fresh_state(m: &PluginManifest, first_party: bool, dir: &Path) -> PluginState {
-    let service = !first_party && find_entry(dir, "service", &SERVICE_EXTS).is_some();
+    let enabled = !DISABLED.lock().unwrap().contains(&m.id);
+    let service = enabled && !first_party && find_entry(dir, "service", &SERVICE_EXTS).is_some();
     PluginState {
         id: m.id.clone(),
         name: m.name.clone(),
@@ -542,9 +543,9 @@ fn fresh_state(m: &PluginManifest, first_party: bool, dir: &Path) -> PluginState
         zone: m.zone.clone(),
         icon: m.icon.clone(),
         first_party,
-        enabled: !DISABLED.lock().unwrap().contains(&m.id),
-        has_cell: first_party || find_entry(dir, "cell", &UI_EXTS).is_some(),
-        has_panel: first_party || find_entry(dir, "panel", &UI_EXTS).is_some(),
+        enabled,
+        has_cell: first_party || (enabled && find_entry(dir, "cell", &UI_EXTS).is_some()),
+        has_panel: first_party || (enabled && find_entry(dir, "panel", &UI_EXTS).is_some()),
         has_service: service,
         interval: m.interval,
         built_at: None,
@@ -597,6 +598,10 @@ fn refresh_permissions(
     blocking
 }
 
+fn needs_build(enabled: bool, first_party: bool, was_enabled: bool, changed: bool) -> bool {
+    enabled && !first_party && (!was_enabled || changed)
+}
+
 /// Rebuild the registry from disk. A plugin whose id and dir survive keeps
 /// its state and its running service unless its sources changed; anything
 /// new is built and started. Stale services are stopped.
@@ -610,13 +615,14 @@ fn refresh(app: &AppHandle) {
         let mut old: HashMap<String, Entry> =
             reg.drain(..).map(|e| (e.state.id.clone(), e)).collect();
         for (manifest, dir, first_party) in found {
-            let service = if first_party {
+            let enabled = !DISABLED.lock().unwrap().contains(&manifest.id);
+            let service = if first_party || !enabled {
                 None
             } else {
                 find_entry(&dir, "service", &SERVICE_EXTS)
             };
             let mode = mode_for(&manifest, service.is_some());
-            let mtime = if first_party {
+            let mtime = if first_party || !enabled {
                 None
             } else {
                 sources_mtime(&dir)
@@ -624,7 +630,6 @@ fn refresh(app: &AppHandle) {
             let svc_mtime = service
                 .as_ref()
                 .and_then(|p| fs::metadata(p).and_then(|m| m.modified()).ok());
-            let enabled = !DISABLED.lock().unwrap().contains(&manifest.id);
             let mut entry = match old.remove(&manifest.id) {
                 Some(prev) if prev.dir == dir => prev,
                 Some(prev) => {
@@ -648,15 +653,18 @@ fn refresh(app: &AppHandle) {
                 entry.state.built_at,
                 entry.state.build_error.clone(),
             );
+            let previously_enabled = entry.state.enabled;
             entry.state = fresh_state(&manifest, first_party, &dir);
-            entry.state.state = keep.0;
-            entry.state.error = keep.1;
-            entry.state.last_ok = keep.2;
-            entry.state.updated_at = keep.3;
-            entry.state.restarts = keep.4;
-            entry.state.built_at = keep.5;
-            entry.state.build_error = keep.6;
-            entry.state.running = entry.child_pid.is_some();
+            if enabled && previously_enabled {
+                entry.state.state = keep.0;
+                entry.state.error = keep.1;
+                entry.state.last_ok = keep.2;
+                entry.state.updated_at = keep.3;
+                entry.state.restarts = keep.4;
+                entry.state.built_at = keep.5;
+                entry.state.build_error = keep.6;
+                entry.state.running = entry.child_pid.is_some();
+            }
             entry.manifest = manifest;
             entry.service = service;
             entry.mode = mode;
@@ -670,7 +678,12 @@ fn refresh(app: &AppHandle) {
                 }
                 entry.generation = 0;
             }
-            if (changed || changed_ui) && !first_party {
+            if needs_build(
+                enabled,
+                first_party,
+                previously_enabled,
+                changed || changed_ui,
+            ) {
                 to_build.push(entry.state.id.clone());
             }
             entry.sources_mtime = mtime;
@@ -765,7 +778,7 @@ pub fn configure(app: &AppHandle, disabled: &[String]) {
 fn build_plugin(id: &str) {
     let (dir, sources) = {
         let reg = PLUGINS.lock().unwrap();
-        let Some(e) = reg.iter().find(|e| e.state.id == id) else {
+        let Some(e) = reg.iter().find(|e| e.state.id == id && e.state.enabled) else {
             return;
         };
         let mut sources = Vec::new();
@@ -781,7 +794,7 @@ fn build_plugin(id: &str) {
     }
     let result = build_sources(&dir, id, &sources);
     let mut reg = PLUGINS.lock().unwrap();
-    if let Some(e) = reg.iter_mut().find(|e| e.state.id == id) {
+    if let Some(e) = reg.iter_mut().find(|e| e.state.id == id && e.state.enabled) {
         match result {
             Ok(()) => {
                 e.state.built_at = Some(now_epoch());
@@ -826,6 +839,9 @@ fn build_sources(dir: &Path, id: &str, sources: &[(&str, PathBuf)]) -> Result<()
 pub fn module_source(id: &str, file: &str) -> Result<String, String> {
     if !valid_id(id) || !["cell", "panel"].contains(&file) {
         return Err(format!("bad module {id}/{file}"));
+    }
+    if DISABLED.lock().unwrap().iter().any(|name| name == id) {
+        return Err(format!("{id} is disabled"));
     }
     let path = build_dir().join(id).join(format!("{file}.js"));
     let src = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -1295,7 +1311,7 @@ pub fn send(
         let reg = PLUGINS.lock().unwrap();
         let e = reg
             .iter()
-            .find(|e| e.state.id == id)
+            .find(|e| e.state.id == id && e.state.enabled)
             .ok_or_else(|| format!("no plugin {id}"))?;
         (e.mode == Mode::Native).then(|| e.manifest.native.clone())
     };
@@ -1331,7 +1347,7 @@ pub fn poke(id: &str) {
     let mut refresh_updates = false;
     {
         let mut reg = PLUGINS.lock().unwrap();
-        if let Some(e) = reg.iter_mut().find(|e| e.state.id == id) {
+        if let Some(e) = reg.iter_mut().find(|e| e.state.id == id && e.state.enabled) {
             match e.mode {
                 Mode::Tick => e.next_due = Instant::now(),
                 Mode::Stream => {
@@ -1464,7 +1480,7 @@ pub fn restart(app: &AppHandle, id: &str) -> Result<(), String> {
         let reg = PLUGINS.lock().unwrap();
         let e = reg
             .iter()
-            .find(|e| e.state.id == id)
+            .find(|e| e.state.id == id && e.state.enabled)
             .ok_or_else(|| format!("no plugin {id}"))?;
         (e.child_pid, e.state.first_party)
     };
@@ -1643,6 +1659,15 @@ pub fn start(app: AppHandle, disabled: &[String]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_ui_never_builds_and_enabling_builds_even_unchanged_sources() {
+        assert!(!needs_build(false, false, true, true));
+        assert!(!needs_build(true, true, true, true));
+        assert!(needs_build(true, false, false, false));
+        assert!(!needs_build(true, false, true, false));
+        assert!(needs_build(true, false, true, true));
+    }
 
     #[test]
     fn manifest_parses_with_defaults_and_clamps() {

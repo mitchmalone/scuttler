@@ -377,23 +377,32 @@ pub fn resize_panel(
 
 /// Every pad with its text, oldest first. Read when the panel opens, never before.
 #[tauri::command]
-pub fn scratchpad_list() -> CmdResult<Vec<crate::scratchpad::Pad>> {
+pub async fn scratchpad_list() -> CmdResult<crate::scratchpad::PadList> {
     crate::scratchpad::list(&crate::scratchpad::dir())
 }
 
 #[tauri::command]
-pub fn scratchpad_write(name: String, content: String) -> CmdResult<()> {
-    crate::scratchpad::write(&crate::scratchpad::dir(), &name, &content)
+pub async fn scratchpad_write(
+    name: String,
+    content: String,
+    expected: Option<String>,
+) -> CmdResult<()> {
+    crate::scratchpad::write(
+        &crate::scratchpad::dir(),
+        &name,
+        &content,
+        expected.as_deref(),
+    )
 }
 
 #[tauri::command]
-pub fn scratchpad_rename(from: String, to: String) -> CmdResult<()> {
-    crate::scratchpad::rename(&crate::scratchpad::dir(), &from, &to)
+pub async fn scratchpad_rename(from: String, to: String, expected: String) -> CmdResult<()> {
+    crate::scratchpad::rename(&crate::scratchpad::dir(), &from, &to, &expected)
 }
 
 #[tauri::command]
-pub fn scratchpad_delete(name: String) -> CmdResult<()> {
-    crate::scratchpad::delete(&crate::scratchpad::dir(), &name)
+pub async fn scratchpad_delete(name: String, expected: String) -> CmdResult<()> {
+    crate::scratchpad::delete(&crate::scratchpad::dir(), &name, &expected)
 }
 
 #[tauri::command]
@@ -573,7 +582,20 @@ pub fn script_action(app: AppHandle, action: crate::scripts::ScriptAction) -> Cm
 }
 
 #[tauri::command]
-pub fn get_clips(state: State<'_, AppState>) -> CmdResult<Vec<crate::clipboard::Clip>> {
+pub fn get_clips(
+    state: State<'_, AppState>,
+    current_only: Option<bool>,
+) -> CmdResult<Vec<crate::clipboard::Clip>> {
+    if current_only == Some(true) {
+        return Ok(crate::clipboard::read_if_recordable()
+            .map(|content| crate::clipboard::Clip {
+                id: 0,
+                content,
+                ts: crate::frecency::now_secs(),
+            })
+            .into_iter()
+            .collect());
+    }
     let db = state.db.lock().unwrap();
     crate::clipboard::history(&db)
 }
@@ -584,6 +606,9 @@ pub fn get_clips(state: State<'_, AppState>) -> CmdResult<Vec<crate::clipboard::
 pub fn copy_clip(app: AppHandle, state: State<'_, AppState>, content: String) -> CmdResult<()> {
     panel::hide(&app);
     crate::clipboard::set_string(&content);
+    if !state.config.read().unwrap().clipboard_history {
+        return Ok(());
+    }
     // Bump it to the top of history immediately rather than waiting for the poller.
     let db = state.db.lock().unwrap();
     crate::clipboard::record(&db, &content, crate::frecency::now_secs())

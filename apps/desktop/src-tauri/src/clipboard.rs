@@ -84,7 +84,7 @@ pub fn set_string(text: &str) {
 
 /// Read the pasteboard as text, honouring the de-facto privacy conventions: concealed
 /// (password managers) and transient contents are never recorded.
-fn read_if_recordable() -> Option<String> {
+pub fn read_if_recordable() -> Option<String> {
     use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
     use objc2_foundation::NSString;
     // SAFETY: same pasteboard contract as `set_string`. `dataForType` and
@@ -92,6 +92,7 @@ fn read_if_recordable() -> Option<String> {
     // a Rust `String` inside the pool, so nothing borrowed outlives it.
     objc2::rc::autoreleasepool(|_| unsafe {
         let pasteboard = NSPasteboard::generalPasteboard();
+        let before = pasteboard.changeCount();
         for marker in [
             "org.nspasteboard.ConcealedType",
             "org.nspasteboard.TransientType",
@@ -105,7 +106,7 @@ fn read_if_recordable() -> Option<String> {
         let s = s.to_string();
         // Ignore the empty string and absurd payloads (a 10MB copied file dump is not
         // something the history needs to hold).
-        if s.is_empty() || s.len() > 100_000 {
+        if pasteboard.changeCount() != before || s.is_empty() || s.len() > 100_000 {
             return None;
         }
         Some(s)
@@ -114,12 +115,25 @@ fn read_if_recordable() -> Option<String> {
 
 /// Watch the pasteboard by changeCount. scuttler's own writes are recorded too, on
 /// purpose: re-copying from history bumps the item to the top via `record`'s dedupe.
-pub fn watch(app: AppHandle) {
+pub fn configure(app: &AppHandle, enabled: bool) {
+    use std::sync::{mpsc, Mutex};
+    static STOP: Mutex<Option<mpsc::Sender<()>>> = Mutex::new(None);
+    let mut stop = STOP.lock().unwrap();
+    if enabled == stop.is_some() {
+        return;
+    }
+    if !enabled {
+        // Disconnect the channel to wake the worker without polling while paused.
+        *stop = None;
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    *stop = Some(tx);
+    let app = app.clone();
     std::thread::spawn(move || {
         use objc2_app_kit::NSPasteboard;
         let mut last_count = NSPasteboard::generalPasteboard().changeCount();
-        loop {
-            std::thread::sleep(POLL);
+        while matches!(rx.recv_timeout(POLL), Err(mpsc::RecvTimeoutError::Timeout)) {
             let count = NSPasteboard::generalPasteboard().changeCount();
             if count == last_count {
                 continue;
@@ -127,6 +141,14 @@ pub fn watch(app: AppHandle) {
             last_count = count;
             if let Some(text) = read_if_recordable() {
                 let state = app.state::<crate::AppState>();
+                let config = state.config.read().unwrap();
+                if !config.clipboard_history
+                    || rx
+                        .try_recv()
+                        .is_err_and(|err| err == mpsc::TryRecvError::Disconnected)
+                {
+                    return;
+                }
                 let db = state.db.lock().unwrap();
                 if let Err(e) = record(&db, &text, crate::frecency::now_secs()) {
                     eprintln!("[scuttler] clip record failed: {e}");

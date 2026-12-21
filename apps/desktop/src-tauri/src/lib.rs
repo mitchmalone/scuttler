@@ -272,7 +272,7 @@ pub fn run() {
             selfupdate::configure(&cfg.updates);
             // We are running: whatever the last self-update staged can go.
             selfupdate::cleanup();
-            agents::start();
+            updates::configure(!cfg.plugins.disabled.iter().any(|id| id == "updates"));
             if cfg.agents.monitor {
                 // Keep the Claude hook adapter installed at its stable path and
                 // mend our own stale registrations (hooks.rs); adds nothing.
@@ -284,10 +284,7 @@ pub fn run() {
             scripts::start(app.handle().clone());
             // Plugins run bar or no bar: their panels live in the launcher too.
             plugins::start(app.handle().clone(), &cfg.plugins.disabled);
-            // Warms the updates cache; the `updates` plugin ships on
-            // (DECISIONS 2026-09-04), so the panel isn't empty on first open.
-            updates::start();
-            clipboard::watch(app.handle().clone());
+            clipboard::configure(app.handle(), cfg.clipboard_history);
             config::watch(app.handle().clone());
             apply_launch_at_login(app.handle(), cfg.launch_at_login);
             setup::boot(app.handle(), cfg.machine.enabled);

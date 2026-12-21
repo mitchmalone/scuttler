@@ -219,6 +219,12 @@ export const SEARCH_INDEX: readonly SearchEntry[] = [
   // Launcher
   {
     page: 'launcher',
+    section: 'Clipboard',
+    label: 'Record clipboard history',
+    terms: ['pause', 'privacy', 'clip clear'],
+  },
+  {
+    page: 'launcher',
     section: 'Summon',
     label: 'Summon hotkey',
     hint: 'Opens the prompt from anywhere.',

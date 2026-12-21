@@ -950,7 +950,7 @@ describe('updates model', () => {
       })
     })
 
-    it('sends one supersede message per row, by key, and copies the manual command', () => {
+    it('sends one supersede message per row, by key, and refuses to copy destructive commands', () => {
       const rows = ledgerRows(report({ sources: [mas()] })).filter(
         (r) => r.kind === 'superseded',
       )
@@ -959,11 +959,7 @@ describe('updates model', () => {
         { supersede: 'Pages 14.5' },
         { supersede: 'Xcode-beta 27.0' },
       ])
-      expect(rows.map(rowCommand)).toEqual([
-        keynote.command,
-        pages.command,
-        beta.command,
-      ])
+      expect(rows.map(rowCommand)).toEqual([null, null, beta.command])
       expect(rows.map(rowDismissMessage)).toEqual([null, null, null])
     })
 

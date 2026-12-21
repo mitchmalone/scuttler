@@ -29,6 +29,7 @@ export type Config = {
   /** Alfred-style dead-end fallback, {query} placeholder. */
   searchFallback: string
   indexBookmarks: boolean
+  clipboardHistory: boolean
   /** Active theme name: built-in (scuttler, dracula, terminal) or a `themes` key. */
   theme: string
   /** User-defined themes: name → partial token overrides (see lib/themes.ts). */

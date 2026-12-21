@@ -4,19 +4,15 @@
 //! them; `updates.rs` carries them on the App Store row and runs the switch.
 //!
 //! Three ways an app is superseded:
-//! - two installed App Store apps share a name under different ids: the lower
-//!   version is superseded, and the fix is to remove it (`Action::Remove`);
-//! - an installed App Store app whose seller lists another Mac app of the
-//!   same name (or the same last bundle-id part) at a higher version, which
-//!   is not installed: install that, then remove this (`Action::Switch`).
-//!   Found by the App Store lookup below;
+//! - both members of a verified pair installed: offer removal of the older;
+//! - only the old member installed: confirm the newer app with the store,
+//!   then offer to install it and remove the older one;
 //! - an `Xcode…beta….app` in /Applications older than the App Store Xcode:
 //!   nothing to install, it goes to the Trash (`Action::Trash`).
 //!
 //! Detection is pure over `mas list --json`, the lookup cache and the beta
 //! bundles read off disk. The lookup is the one request scuttler makes here:
-//! `itunes.apple.com/lookup` with the installed App Store ids, then once per
-//! seller. It sends ids Apple issued and nothing about the Mac or the person,
+//! `itunes.apple.com/lookup` with known successor IDs only. The result
 //! is cached for a day, runs on its own thread after a check, and a failure
 //! is a line on the App Store row (invariant 2).
 
@@ -34,9 +30,7 @@ const XCODE_BUNDLE_ID: &str = "com.apple.dt.Xcode";
 const LOOKUP_TTL_SECS: u64 = 24 * 60 * 60;
 /// After a failed request nothing is asked again for this long.
 const LOOKUP_BACKOFF_SECS: u64 = 30 * 60;
-/// Sellers asked per pass; the rest wait for the next check (five minutes),
-/// so a Mac with many App Store apps never bursts past Apple's rate limit.
-const SELLERS_PER_PASS: usize = 12;
+const APPLE: u64 = 284417353;
 /// Ids per lookup request.
 const IDS_PER_REQUEST: usize = 50;
 /// How many times the switch looks for the new app (five seconds apart)
@@ -102,7 +96,7 @@ pub struct Superseded {
     /// The old app was running at the last check or click: the row asks the
     /// user to quit it, and nothing is removed while it is true.
     pub running: bool,
-    /// The same thing by hand: what `c` copies.
+    /// A safe reveal command for a beta only.
     pub command: String,
     /// Why the last attempt that does not go through the runner (the Trash)
     /// failed.
@@ -208,44 +202,41 @@ pub fn fits_rule(id: u64) -> bool {
     (100_000_000..=9_999_999_999).contains(&id)
 }
 
-/// Installed apps sharing their name with another installed id.
-fn has_sibling(app: &Installed, installed: &[Installed]) -> bool {
-    installed
-        .iter()
-        .any(|other| other.name == app.name && other.id != app.id)
+/// Only these App Store migrations have been confirmed. Names alone are ambiguous.
+fn successor(old: u64) -> Option<u64> {
+    match old {
+        409201541 => Some(361309726), // Pages
+        409203825 => Some(361304891), // Numbers
+        409183694 => Some(361285480), // Keynote
+        _ => None,
+    }
 }
 
-/// The installed apps the store is asked about: those with no installed
-/// replacement, whose ids the rule can name.
+/// Never send unrelated installed ids to the store.
 pub fn candidates(installed: &[Installed]) -> Vec<&Installed> {
     installed
         .iter()
-        .filter(|app| fits_rule(app.id) && !has_sibling(app, installed))
+        .filter(|app| {
+            successor(app.id).is_some_and(|id| !installed.iter().any(|other| other.id == id))
+        })
         .collect()
 }
 
-/// Same name, different ids, both installed: every copy below the newest.
-/// A tie at the top says nothing about which one replaces which, so the
-/// name is left alone.
+fn unique(installed: &[Installed], id: u64) -> Option<&Installed> {
+    let mut found = installed.iter().filter(|a| a.id == id);
+    let app = found.next()?;
+    found.next().is_none().then_some(app)
+}
+
 fn installed_pairs(installed: &[Installed]) -> Vec<Superseded> {
     let mut out = Vec::new();
-    for app in installed.iter().filter(|a| has_sibling(a, installed)) {
-        let group: Vec<&Installed> = installed.iter().filter(|o| o.name == app.name).collect();
-        let Some(newest) = group
-            .iter()
-            .copied()
-            .max_by(|a, b| version_cmp(&a.version, &b.version))
-        else {
+    for app in installed {
+        let Some(newest) = successor(app.id).and_then(|id| unique(installed, id)) else {
             continue;
         };
-        let tied = group
-            .iter()
-            .filter(|o| version_cmp(&o.version, &newest.version).is_eq())
-            .count();
-        if tied > 1 || version_cmp(&app.version, &newest.version).is_ge() {
-            continue;
-        }
-        if !fits_rule(app.id) || !fits_rule(newest.id) {
+        if unique(installed, app.id).is_none()
+            || !version_cmp(&app.version, &newest.version).is_lt()
+        {
             continue;
         }
         out.push(Superseded {
@@ -261,7 +252,7 @@ fn installed_pairs(installed: &[Installed]) -> Vec<Superseded> {
             path: app.path.clone(),
             bundle_id: app.bundle_id.clone(),
             running: false,
-            command: format!("sudo mas uninstall {}", app.id),
+            command: String::new(),
             error: None,
         });
     }
@@ -279,7 +270,7 @@ fn store_replacements(installed: &[Installed], cache: &StoreCache) -> Vec<Supers
                 name: app.name.clone(),
                 old_id: Some(app.id),
                 old_version: app.version.clone(),
-                new_name: app.name.clone(),
+                new_name: new.name.clone(),
                 new_id: Some(new.id),
                 new_version: new.version.clone(),
                 action: Action::Switch,
@@ -287,10 +278,7 @@ fn store_replacements(installed: &[Installed], cache: &StoreCache) -> Vec<Supers
                 path: app.path.clone(),
                 bundle_id: app.bundle_id.clone(),
                 running: false,
-                command: format!(
-                    "sudo mas install {} && sudo mas uninstall {}",
-                    new.id, app.id
-                ),
+                command: String::new(),
                 error: None,
             })
         })
@@ -361,7 +349,7 @@ pub fn detect(installed: &[Installed], cache: &StoreCache, betas: &[Bundle]) -> 
 /// The job the runner gets for a switch or a removal, as `/bin/sh -c` text.
 /// Order is the whole point: install (or, for a free app never acquired,
 /// get) the new id; look for it in `mas list` until it is there; only then
-/// uninstall the old id. Every root step is `/usr/bin/sudo -n <mas> <verb>
+/// may the native runner recheck the bundles and uninstall the old id. Every root step is `/usr/bin/sudo -n <mas> <verb>
 /// <id>`, the strings the sudoers rule names; the look runs as the user.
 /// Only numbers go into the text. None for the Trash, or for an id the rule
 /// cannot name.
@@ -373,18 +361,46 @@ pub fn detect(installed: &[Installed], cache: &StoreCache, betas: &[Bundle]) -> 
 pub fn switch_command(mas: &str, entry: &Superseded) -> Option<String> {
     let old = entry.old_id.filter(|id| fits_rule(*id))?;
     let new = entry.new_id.filter(|id| fits_rule(*id))?;
+    if successor(old) != Some(new) {
+        return None;
+    }
     let sudo = "/usr/bin/sudo -n";
     let install = match entry.action {
         Action::Trash => return None,
         Action::Remove => String::new(),
-        Action::Switch if entry.paid => format!("{sudo} {mas} install {new}; "),
-        Action::Switch => format!("{sudo} {mas} install {new} || {sudo} {mas} get {new}; "),
+        Action::Switch if entry.paid => format!("{sudo} {mas} install {new} || exit 1; "),
+        Action::Switch => {
+            format!("{sudo} {mas} install {new} || {sudo} {mas} get {new} || exit 1; ")
+        }
     };
     Some(format!(
-        "{install}n=0; until {mas} list {new} 2>/dev/null | /usr/bin/grep -q '\"adamID\":{new}[,}}]'; \
+        "{install}n=0; until {mas} list --json {new} 2>/dev/null | /usr/bin/grep -q '\"adamID\":{new}[,}}]'; \
          do n=$((n+1)); if [ \"$n\" -ge {VERIFY_TRIES} ]; then echo \"App Store app {new} is not installed: {old} left in place\"; exit 1; fi; \
-         /bin/sleep 5; done; {sudo} {mas} uninstall {old}"
+         /bin/sleep 5; done"
     ))
+}
+
+/// Check the approved pair again from a fresh listing immediately before removal.
+/// Fail closed if either id is missing, duplicated, stale or no longer on disk.
+pub fn confirmed_old_id(
+    entry: &Superseded,
+    installed: &[Installed],
+    present: impl Fn(&Installed) -> bool,
+    running: impl Fn(&Installed) -> bool,
+) -> Option<u64> {
+    let old = unique(installed, entry.old_id?)?;
+    let new = unique(installed, successor(old.id)?)?;
+    (entry.action != Action::Trash
+        && entry.new_id == Some(new.id)
+        && old.path == entry.path
+        && old.bundle_id == entry.bundle_id
+        && old.version == entry.old_version
+        && new.version == entry.new_version
+        && version_cmp(&old.version, &new.version).is_lt()
+        && present(old)
+        && present(new)
+        && !running(old))
+    .then_some(old.id)
 }
 
 // ---- the App Store lookup --------------------------------------------------
@@ -393,7 +409,7 @@ pub fn switch_command(mas: &str, entry: &Superseded) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreApp {
     pub id: u64,
-    /// The seller: what ties a replacement to the app it replaces.
+    /// Check the catalog listing belongs to Apple.
     pub artist_id: u64,
     pub name: String,
     pub bundle_id: String,
@@ -408,19 +424,11 @@ struct CachedApp {
     app: Option<StoreApp>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct CachedSeller {
-    at: u64,
-    apps: Vec<StoreApp>,
-}
-
 /// What the store said, kept on disk between checks.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoreCache {
     #[serde(default)]
     apps: BTreeMap<u64, CachedApp>,
-    #[serde(default)]
-    sellers: BTreeMap<u64, CachedSeller>,
     /// Why the last pass stopped, and when; None after a clean one.
     #[serde(default)]
     pub error: Option<String>,
@@ -434,13 +442,6 @@ pub fn ids_url(ids: &[u64]) -> String {
     format!(
         "https://itunes.apple.com/lookup?media=software&entity=desktopSoftware&id={}",
         ids.join(",")
-    )
-}
-
-/// Every Mac app one seller lists.
-pub fn seller_url(artist_id: u64) -> String {
-    format!(
-        "https://itunes.apple.com/lookup?media=software&entity=desktopSoftware&limit=200&id={artist_id}"
     )
 }
 
@@ -474,59 +475,30 @@ fn fresh(at: u64, now: u64) -> bool {
     now.saturating_sub(at) < LOOKUP_TTL_SECS
 }
 
-/// The last part of a bundle id, lower-cased: `com.apple.iWork.Pages` and
-/// `com.apple.Pages` both end in "pages".
-fn bundle_leaf(bundle_id: &str) -> String {
-    bundle_id
-        .rsplit('.')
-        .next()
-        .unwrap_or_default()
-        .to_ascii_lowercase()
-}
-
-/// The app that replaces `old`, by the cache: listed by the same seller,
-/// under another id, at a higher version than the one installed, with the
-/// same name or the same last bundle-id part. The highest version wins. A
-/// same-named app from another seller is never a replacement.
+/// The old listing may have disappeared. Check the known successor directly.
 pub fn replacement_for<'a>(old: &Installed, cache: &'a StoreCache) -> Option<&'a StoreApp> {
-    let record = cache.apps.get(&old.id)?.app.as_ref()?;
-    let seller = cache.sellers.get(&record.artist_id)?;
-    let same_name = |a: &StoreApp| {
-        a.name.eq_ignore_ascii_case(&record.name) || a.name.eq_ignore_ascii_case(&old.name)
+    let id = successor(old.id)?;
+    let app = cache.apps.get(&id)?.app.as_ref()?;
+    let bundle = match id {
+        361309726 => "com.apple.Pages",
+        361304891 => "com.apple.Numbers",
+        361285480 => "com.apple.Keynote",
+        _ => return None,
     };
-    let same_leaf = |a: &StoreApp| {
-        let leaf = bundle_leaf(&a.bundle_id);
-        !leaf.is_empty() && leaf == bundle_leaf(&record.bundle_id)
-    };
-    seller
-        .apps
-        .iter()
-        .filter(|a| a.id != old.id && a.artist_id == record.artist_id && fits_rule(a.id))
-        .filter(|a| version_cmp(&a.version, &old.version).is_gt())
-        .filter(|a| same_name(a) || same_leaf(a))
-        .max_by(|a, b| version_cmp(&a.version, &b.version))
+    (app.id == id
+        && app.artist_id == APPLE
+        && app.bundle_id == bundle
+        && version_cmp(&app.version, &old.version).is_gt())
+    .then_some(app)
 }
 
 /// Ids whose store record is missing or a day old.
 fn stale_ids(installed: &[Installed], cache: &StoreCache, now: u64) -> Vec<u64> {
     candidates(installed)
         .into_iter()
-        .map(|app| app.id)
+        .filter_map(|app| successor(app.id))
         .filter(|id| !cache.apps.get(id).is_some_and(|c| fresh(c.at, now)))
         .collect()
-}
-
-/// Sellers of the candidates whose listing is missing or a day old.
-fn stale_sellers(installed: &[Installed], cache: &StoreCache, now: u64) -> Vec<u64> {
-    let mut sellers: Vec<u64> = candidates(installed)
-        .into_iter()
-        .filter_map(|app| cache.apps.get(&app.id)?.app.as_ref())
-        .map(|record| record.artist_id)
-        .filter(|id| !cache.sellers.get(id).is_some_and(|c| fresh(c.at, now)))
-        .collect();
-    sellers.sort_unstable();
-    sellers.dedup();
-    sellers
 }
 
 /// Whether a pass would ask the store anything now.
@@ -534,14 +506,10 @@ pub fn lookup_due(installed: &[Installed], cache: &StoreCache, now: u64) -> bool
     if cache.error.is_some() && now.saturating_sub(cache.error_at) < LOOKUP_BACKOFF_SECS {
         return false;
     }
-    !stale_ids(installed, cache, now).is_empty() || !stale_sellers(installed, cache, now).is_empty()
+    !stale_ids(installed, cache, now).is_empty()
 }
 
-/// One lookup pass: the stale ids in one request (fifty at a time), then up
-/// to `SELLERS_PER_PASS` stale sellers, one request each. `fetch` is the
-/// network; the first failure stops the pass and is kept as `cache.error`.
-/// Records for apps no longer installed are dropped. Returns how many
-/// requests were made.
+/// Check the missing successors in one request. A failure stays on the row.
 pub fn lookup_pass(
     installed: &[Installed],
     cache: &mut StoreCache,
@@ -571,31 +539,11 @@ pub fn lookup_pass(
             }
         }
     }
-    for seller in stale_sellers(installed, cache, now)
-        .into_iter()
-        .take(SELLERS_PER_PASS)
-    {
-        requests += 1;
-        match fetch(&seller_url(seller)).and_then(|body| parse_lookup(&body)) {
-            Ok(apps) => {
-                cache.sellers.insert(seller, CachedSeller { at: now, apps });
-            }
-            Err(why) => {
-                fail(cache, why);
-                return requests;
-            }
-        }
-    }
     cache.error = None;
     cache.error_at = 0;
     cache
         .apps
-        .retain(|id, _| installed.iter().any(|app| app.id == *id));
-    let apps = &cache.apps;
-    cache.sellers.retain(|seller, _| {
-        apps.values()
-            .any(|c| c.app.as_ref().is_some_and(|a| a.artist_id == *seller))
-    });
+        .retain(|id, _| installed.iter().any(|app| successor(app.id) == Some(*id)));
     requests
 }
 
@@ -617,7 +565,7 @@ pub fn save_cache(path: &Path, cache: &StoreCache) -> std::io::Result<()> {
     std::fs::rename(&tmp, path)
 }
 
-/// The largest answer read: a seller's two hundred apps run to a megabyte.
+/// Bound the response even if a query returns more records than requested.
 const MAX_LOOKUP_BYTES: u64 = 8 * 1024 * 1024;
 
 /// One GET of a lookup URL. The request carries the URL and the app's name
@@ -648,15 +596,12 @@ mod tests {
     use std::cell::RefCell;
 
     // `mas list --json` as mas 7.0.0 prints it (trimmed to a few keys, two
-    // lines left whole-ish). The two lookup answers are written by hand in
+    // lines left whole-ish). The lookup fixture is written by hand in
     // the iTunes lookup API's shape, not captured: no request is made from a
-    // test. The new Keynote's id and the seller ids are made up.
+    // test. The paired ids match the App Store.
     const MAS_LIST: &str = include_str!("fixtures/mas-list.jsonl");
-    const LOOKUP_IDS: &str = include_str!("fixtures/appstore-lookup-ids.json");
-    const LOOKUP_SELLER: &str = include_str!("fixtures/appstore-lookup-artist.json");
 
-    const APPLE: u64 = 284417353;
-    const DOIST: u64 = 572688858;
+    const LOOKUP_SELLER: &str = include_str!("fixtures/appstore-lookup-artist.json");
 
     fn app(id: u64, name: &str, version: &str) -> Installed {
         Installed {
@@ -672,13 +617,7 @@ mod tests {
     fn store(asked: &RefCell<Vec<String>>) -> impl Fn(&str) -> Result<String, String> + '_ {
         move |url: &str| {
             asked.borrow_mut().push(url.to_owned());
-            if url.contains(&format!("id={APPLE}")) {
-                Ok(LOOKUP_SELLER.to_owned())
-            } else if url.contains(&format!("id={DOIST}")) {
-                Ok(r#"{"resultCount":0,"results":[]}"#.to_owned())
-            } else {
-                Ok(LOOKUP_IDS.to_owned())
-            }
+            Ok(LOOKUP_SELLER.to_owned())
         }
     }
 
@@ -729,7 +668,7 @@ mod tests {
         assert_eq!(pages.action, Action::Remove);
         assert_eq!(pages.path.as_deref(), Some("/Applications/Pages.app"));
         assert_eq!(pages.bundle_id.as_deref(), Some("com.apple.iWork.Pages"));
-        assert_eq!(pages.command, "sudo mas uninstall 409201541");
+        assert!(pages.command.is_empty());
         assert!(!pages.running);
     }
 
@@ -745,14 +684,14 @@ mod tests {
             app(361309726, "Pages", "16.0"),
         ];
         assert!(detect(&tie, &StoreCache::default(), &[]).is_empty());
-        // Three copies: both older ones go, and the tie-free newest stays.
+        // The unrelated namesake is never proposed.
         let three = [
             app(100000001, "Pages", "12.0"),
             app(409201541, "Pages", "14.5"),
             app(361309726, "Pages", "16.0"),
         ];
         let found = detect(&three, &StoreCache::default(), &[]);
-        assert_eq!(found.len(), 2);
+        assert_eq!(found.len(), 1);
         assert!(found.iter().all(|s| s.new_id == Some(361309726)));
     }
 
@@ -767,7 +706,7 @@ mod tests {
     }
 
     #[test]
-    fn two_rows_never_share_a_key() {
+    fn namesakes_never_become_removal_candidates() {
         let installed = [
             app(100000001, "Pages", "14.5"),
             app(409201541, "Pages", "14.5"),
@@ -775,7 +714,14 @@ mod tests {
         ];
         let found = detect(&installed, &StoreCache::default(), &[]);
         assert_eq!(found[0].key, "Pages 14.5");
-        assert_eq!(found[1].key, "Pages 14.5 #409201541");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].old_id, Some(409201541));
+        assert!(detect(
+            &[installed[0].clone(), installed[2].clone()],
+            &StoreCache::default(),
+            &[]
+        )
+        .is_empty());
     }
 
     #[test]
@@ -799,20 +745,19 @@ mod tests {
     }
 
     #[test]
-    fn a_pass_asks_for_the_unpaired_ids_once_then_each_seller() {
+    fn a_pass_asks_only_for_known_missing_successors() {
         let installed = parse_mas_list(MAS_LIST);
         let asked = RefCell::new(Vec::new());
         let mut cache = StoreCache::default();
         let requests = lookup_pass(&installed, &mut cache, 1_000, &store(&asked));
         let asked = asked.into_inner();
-        assert_eq!(requests, 3);
+        assert_eq!(requests, 1);
         // Pages and Numbers have their replacement installed: not asked about.
         assert_eq!(
             asked[0],
-            "https://itunes.apple.com/lookup?media=software&entity=desktopSoftware&id=424389933,409183694,585829637,497799835"
+            "https://itunes.apple.com/lookup?media=software&entity=desktopSoftware&id=361285480"
         );
-        assert_eq!(asked[1], seller_url(APPLE));
-        assert_eq!(asked[2], seller_url(DOIST));
+
         // Nothing but the endpoint and the ids goes out.
         assert!(asked
             .iter()
@@ -820,8 +765,8 @@ mod tests {
                 && !url.contains("Keynote")
                 && !url.contains("country")));
         assert_eq!(cache.error, None);
-        // Final Cut Pro has no record in the answer: remembered as absent.
-        assert_eq!(cache.apps.get(&424389933).unwrap().app, None);
+        // No cache entry for unrelated apps.
+        assert!(!cache.apps.contains_key(&424389933));
     }
 
     #[test]
@@ -835,14 +780,14 @@ mod tests {
             lookup_pass(&installed, &mut cache, 1_000 + 3_600, &store(&asked)),
             0
         );
-        assert_eq!(asked.borrow().len(), 3);
+        assert_eq!(asked.borrow().len(), 1);
         assert!(lookup_due(&installed, &cache, 1_000 + LOOKUP_TTL_SECS));
-        // A newly installed app is asked about on its own.
+        // Unrelated apps never trigger a request.
         let mut more = installed.clone();
         more.push(app(1502839586, "Hand Mirror", "4.0.6"));
         asked.borrow_mut().clear();
         lookup_pass(&more, &mut cache, 2_000, &store(&asked));
-        assert!(asked.borrow()[0].ends_with("&id=1502839586"));
+        assert!(asked.borrow().is_empty());
     }
 
     #[test]
@@ -871,42 +816,12 @@ mod tests {
     }
 
     #[test]
-    fn many_sellers_are_asked_a_dozen_per_pass() {
-        let installed: Vec<Installed> = (0..30)
-            .map(|i| app(1_000_000_000 + i, &format!("App {i}"), "1.0"))
-            .collect();
-        let asked = RefCell::new(0usize);
-        let each_its_own_seller = |url: &str| {
-            *asked.borrow_mut() += 1;
-            if url.contains("limit=200") {
-                return Ok(r#"{"results":[]}"#.to_owned());
-            }
-            let results: Vec<String> = (0..30u64)
-                .map(|i| {
-                    format!(
-                        r#"{{"kind":"mac-software","trackId":{},"artistId":{},"trackName":"App {i}","version":"1.0"}}"#,
-                        1_000_000_000 + i,
-                        500 + i
-                    )
-                })
-                .collect();
-            Ok(format!(r#"{{"results":[{}]}}"#, results.join(",")))
-        };
-        let mut cache = StoreCache::default();
-        assert_eq!(
-            lookup_pass(&installed, &mut cache, 1_000, &each_its_own_seller),
-            1 + SELLERS_PER_PASS
-        );
-        assert!(lookup_due(&installed, &cache, 1_300));
-        assert_eq!(
-            lookup_pass(&installed, &mut cache, 1_300, &each_its_own_seller),
-            SELLERS_PER_PASS
-        );
-        assert_eq!(
-            lookup_pass(&installed, &mut cache, 1_600, &each_its_own_seller),
-            30 - 2 * SELLERS_PER_PASS
-        );
-        assert!(!lookup_due(&installed, &cache, 1_900));
+    fn unrelated_apps_never_trigger_lookups() {
+        assert!(!lookup_due(
+            &[app(100000001, "Pages", "1")],
+            &StoreCache::default(),
+            1000
+        ));
     }
 
     #[test]
@@ -921,10 +836,7 @@ mod tests {
         assert_eq!(keynote.new_id, Some(361285480));
         assert_eq!(keynote.new_version, "16.0");
         assert!(!keynote.paid);
-        assert_eq!(
-            keynote.command,
-            "sudo mas install 361285480 && sudo mas uninstall 409183694"
-        );
+        assert!(keynote.command.is_empty());
         // Xcode's own listing at its own version, Todoist's seller with no
         // other app, Final Cut Pro with no record: none is a replacement.
         assert_eq!(found.len(), 3);
@@ -942,28 +854,16 @@ mod tests {
             paid: false,
         };
         let cache_with = |others: Vec<StoreApp>| {
-            let record = listed(
-                409183694,
-                APPLE,
-                "Keynote",
-                "com.apple.iWork.Keynote",
-                "14.5",
-            );
             let mut cache = StoreCache::default();
-            cache.apps.insert(
-                old.id,
-                CachedApp {
-                    at: 0,
-                    app: Some(record),
-                },
-            );
-            cache.sellers.insert(
-                APPLE,
-                CachedSeller {
-                    at: 0,
-                    apps: others,
-                },
-            );
+            for app in others {
+                cache.apps.insert(
+                    app.id,
+                    CachedApp {
+                        at: 0,
+                        app: Some(app),
+                    },
+                );
+            }
             cache
         };
         let newer = listed(361285480, APPLE, "Keynote", "com.apple.Keynote", "16.0");
@@ -995,11 +895,11 @@ mod tests {
             "14.6",
         );
         assert_eq!(replacement_for(&old, &cache_with(vec![itself])), None);
-        // The highest of several.
+        // A higher version under an unverified id is ignored.
         let newest = listed(361285499, APPLE, "Keynote", "com.apple.Keynote", "17.0");
         assert_eq!(
-            replacement_for(&old, &cache_with(vec![newer, newest.clone()])),
-            Some(&newest)
+            replacement_for(&old, &cache_with(vec![newer.clone(), newest])),
+            Some(&newer)
         );
         // No record for the old id (delisted), or no listing yet: nothing.
         assert_eq!(replacement_for(&old, &StoreCache::default()), None);
@@ -1091,41 +991,47 @@ mod tests {
     }
 
     #[test]
-    fn the_switch_installs_then_looks_then_uninstalls_in_that_order() {
-        let m = "/usr/local/libexec/scuttler/mas";
-        let cmd = switch_command(m, &entry(Action::Switch, false)).unwrap();
-        let install = cmd
-            .find("/usr/bin/sudo -n /usr/local/libexec/scuttler/mas install 361285480")
+    fn only_the_native_recheck_can_authorize_removal() {
+        let mut approved = entry(Action::Switch, false);
+        let cmd = switch_command("/m", &approved).unwrap();
+        assert!(cmd.contains("install 361285480") && cmd.contains("get 361285480"));
+        assert!(!cmd.contains("uninstall"));
+        approved.new_id = Some(361285481);
+        assert!(switch_command("/m", &approved).is_none());
+        let mut installed = parse_mas_list(MAS_LIST);
+        let pages = installed_pairs(&installed)
+            .into_iter()
+            .find(|a| a.name == "Pages")
             .unwrap();
-        let get = cmd
-            .find("|| /usr/bin/sudo -n /usr/local/libexec/scuttler/mas get 361285480")
-            .unwrap();
-        let look = cmd
-            .find("/usr/local/libexec/scuttler/mas list 361285480 2>/dev/null | /usr/bin/grep -q")
-            .unwrap();
-        let give_up = cmd.find("exit 1").unwrap();
-        let uninstall = cmd
-            .find("/usr/bin/sudo -n /usr/local/libexec/scuttler/mas uninstall 409183694")
-            .unwrap();
-        assert!(install < get && get < look && look < give_up && give_up < uninstall);
-        // The uninstall is the last thing in the text and appears once.
-        assert!(cmd.ends_with("mas uninstall 409183694"));
-        assert_eq!(cmd.matches("uninstall").count(), 1);
-        // The install's own exit status does not gate the look (`;`, not
-        // `&&`): only the list decides whether the old app goes.
-        assert!(cmd.contains("get 361285480; n=0; until "));
+        assert_eq!(
+            confirmed_old_id(&pages, &installed, |_| true, |_| false),
+            Some(409201541)
+        );
+        assert_eq!(
+            confirmed_old_id(&pages, &installed, |_| false, |_| false),
+            None
+        );
+        assert_eq!(
+            confirmed_old_id(&pages, &installed, |_| true, |_| true),
+            None
+        );
+        installed.retain(|a| a.id != 361309726);
+        assert_eq!(
+            confirmed_old_id(&pages, &installed, |_| true, |_| false),
+            None
+        );
     }
 
     #[test]
     fn a_paid_replacement_is_never_got_and_a_removal_installs_nothing() {
         let m = "/m";
         let paid = switch_command(m, &entry(Action::Switch, true)).unwrap();
-        assert!(paid.starts_with("/usr/bin/sudo -n /m install 361285480; n=0;"));
+        assert!(paid.starts_with("/usr/bin/sudo -n /m install 361285480 || exit 1; n=0;"));
         assert!(!paid.contains(" get "));
         let remove = switch_command(m, &entry(Action::Remove, false)).unwrap();
         assert!(remove.starts_with("n=0; until /m list"));
         assert!(!remove.contains("install 3"));
-        assert!(remove.ends_with("/usr/bin/sudo -n /m uninstall 409183694"));
+        assert!(!remove.contains("uninstall"));
         // An id outside the rule's patterns: no command at all.
         let mut odd = entry(Action::Switch, false);
         odd.new_id = Some(42);
@@ -1135,8 +1041,7 @@ mod tests {
     }
 
     /// The look is real shell: run it against a fake `mas` (a script in a
-    /// temp dir, no sudo involved) to prove an absent id exits 1 before the
-    /// uninstall line and a present one reaches it.
+    /// temp dir) to prove the look never uninstalls by itself.
     #[test]
     fn the_look_gates_the_uninstall_when_run_by_sh() {
         let dir = std::env::temp_dir().join(format!("scuttler-switch-{}", std::process::id()));
@@ -1184,8 +1089,7 @@ mod tests {
         assert_eq!(code, Some(0));
         let (code, out) = run(&format!("{new}\n{old}\n"));
         assert_eq!(code, Some(0));
-        assert!(out.contains("RAN"));
-        assert!(out.trim_end().ends_with("uninstall 409183694"));
+        assert!(!out.contains("RAN"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

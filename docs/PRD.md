@@ -154,7 +154,10 @@ Executables in `~/.config/scuttler/scripts/` declare a trigger word (`<script> m
 
 ### 5.6 Clipboard history (v1.1)
 
-A changeCount poll (800ms) records textual clips into SQLite (cap 200, dedupe-to-top). Pasteboard items marked concealed or transient (password managers) are never recorded. `clip` lists history with fuzzy filtering; **Enter copies** — pasting stays a human ⌘V, because auto-paste requires Accessibility. `clip clear` wipes.
+A changeCount poll (800ms) records textual clips into SQLite (cap 200, dedupe-to-top). Pasteboard items marked concealed or transient (password managers) are never recorded. `clip` lists history with fuzzy filtering; **Enter copies** — pasting stays a human ⌘V, because auto-paste requires Accessibility. `clip clear` wipes. Settings → Launcher → Record clipboard history
+pauses collection without deleting saved entries. History loads on demand. A
+`{clipboard}` link reads the current eligible copy on Enter, even while history
+is paused, and cancels if that copy is unavailable.
 
 ### 5.7 Inline math (v1.1)
 
@@ -165,7 +168,8 @@ A launch-mode query that parses as arithmetic (`2*(14.5+3)`, `+ - * / % ^`, pare
 `scratchpad ⏎` opens numbered markdown pads in a wider panel (860 x 600): one pane,
 `⌘P` switches text and preview. Pads are files in `~/.config/scuttler/scratchpad/`. A pad takes its
 first heading as its name (`# Services` is `Services.md`) until the user renames it. It
-stays open when focus leaves and hides on Esc. An optional global hotkey, none by
+stays open when focus leaves. Esc waits for pending saves. A failed save keeps
+the edited text available for retry (⌘S) or saving under a new name (⌘R). An optional global hotkey, none by
 default (DECISIONS 2026-12-15).
 
 ## 6. Technical architecture

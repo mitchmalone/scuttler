@@ -27,7 +27,6 @@ import type {
   ScriptInfo,
   ScriptItem,
 } from '@scuttler/core/types'
-import { expandPlaceholders, placeholdersIn } from '@scuttler/core/url'
 import {
   type AskTurn,
   Launcher,
@@ -44,6 +43,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { parseAskLine } from './lib/ask'
 import { awakeWatchTick, freshAwakeMemory } from './lib/awake'
+import { linkAtEnter } from './lib/clipboard-link'
 import {
   type Config,
   DEFAULT_AGENTS_CONFIG,
@@ -162,6 +162,7 @@ const DEFAULT_CONFIG: Config = {
   shortcuts: {},
   searchFallback: 'https://www.google.com/search?q={query}',
   indexBookmarks: false,
+  clipboardHistory: true,
   theme: 'scuttler',
   themes: {},
   bar: { enabled: true, layout: DEFAULT_BAR_LAYOUT },
@@ -400,15 +401,27 @@ export default function App() {
   const refetchScripts = useCallback(() => {
     invoke<ScriptInfo[]>('get_scripts').then(setScripts).catch(console.error)
   }, [])
-  const refetchClips = useCallback(() => {
-    invoke<Clip[]>('get_clips').then(setClips).catch(console.error)
-  }, [])
+  const clipSearch =
+    parsed.mode === 'trigger' && parsed.trigger === 'clip' && !panelMode
+  const [clipRevision, setClipRevision] = useState(0)
+  const refetchClips = useCallback(() => setClipRevision((n) => n + 1), [])
+  useEffect(() => {
+    if (!clipSearch) return
+    let active = true
+    invoke<Clip[]>('get_clips')
+      .then((list) => {
+        if (active) setClips(list)
+      })
+      .catch(console.error)
+    return () => {
+      active = false
+    }
+  }, [clipSearch, clipRevision])
 
   useEffect(() => {
     refetchIndex()
     refetchFrecency()
     refetchScripts()
-    refetchClips()
     invoke<Config>('read_config')
       .then((c) => {
         setConfig(c)
@@ -430,11 +443,12 @@ export default function App() {
         setInputMode('launch')
         resetAsk()
         refetchFrecency()
-        refetchClips()
         inputRef.current?.focus()
       }),
       listen<number | null>('panel-hidden', (e) => {
         timer.hidden(e.payload)
+        setRaw('')
+        setClips([])
         // The next summon drops the tenant anyway; dropping it now unmounts its
         // polling, which would otherwise keep ticking in the hidden (throttled,
         // never suspended) webview (DECISIONS 2026-11-30).
@@ -485,14 +499,7 @@ export default function App() {
     return () => {
       for (const p of unlisteners) p.then((un) => un())
     }
-  }, [
-    refetchIndex,
-    refetchFrecency,
-    refetchScripts,
-    refetchClips,
-    resetAsk,
-    patchLastTurn,
-  ])
+  }, [refetchIndex, refetchFrecency, refetchScripts, resetAsk, patchLastTurn])
 
   // Script mode queries the script on a debounce; stale rows stay up meanwhile.
   const isScript = useCallback(
@@ -667,16 +674,20 @@ export default function App() {
           invoke('copy_text', { text: enter.text }).catch(console.error)
           break
         case 'open-url': {
-          // `{clipboard}` / `{date}` / `{time}` expand here, at Enter, never while the
-          // row is drawn: drawing must not read the clipboard (DECISIONS 2026-09-16).
-          const url =
-            placeholdersIn(enter.url).size > 0
-              ? expandPlaceholders(enter.url, {
-                  clipboard: clips[0]?.content ?? null,
-                  now: new Date(),
-                })
-              : enter.url
-          invoke('open_url', { url }).catch(console.error)
+          linkAtEnter(enter.url, async () => {
+            const current = await invoke<Clip[]>('get_clips', {
+              currentOnly: true,
+            })
+            return current[0]?.content ?? null
+          })
+            .then((url) => {
+              if (url === null) {
+                setToast('No shareable clipboard text')
+                return
+              }
+              return invoke('open_url', { url })
+            })
+            .catch(console.error)
           break
         }
         case 'script-action': {
@@ -785,7 +796,7 @@ export default function App() {
         }
       }
     },
-    [parsed, scriptItems, refetchClips, draft, raw, clips],
+    [parsed, scriptItems, refetchClips, draft, raw],
   )
 
   const onKeyDown = useCallback(

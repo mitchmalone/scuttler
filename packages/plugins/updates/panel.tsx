@@ -316,7 +316,8 @@ export default function UpdatesPanel({
       host.send({ refresh: true })
     } else if (e.key === 'c') {
       e.preventDefault()
-      if (selectedRow) host.copy(rowCommand(selectedRow))
+      const command = selectedRow && rowCommand(selectedRow)
+      if (command) host.copy(command)
     } else if (e.key === 'a') {
       e.preventDefault()
       if (total > 0) host.send({ upgrade: UPDATES_ALL })
@@ -375,8 +376,12 @@ export default function UpdatesPanel({
       label: selectedRow?.kind === 'dismissed' ? 'restore' : 'dismiss 24h',
     },
     ...(running ? [{ keys: 'x', label: 'cancel' }] : []),
-    { keys: 't', label: 'terminal' },
-    { keys: 'c', label: 'copy' },
+    ...(selectedRow?.kind === 'superseded'
+      ? []
+      : [{ keys: 't', label: 'terminal' }]),
+    ...(selectedRow && rowCommand(selectedRow)
+      ? [{ keys: 'c', label: 'copy' }]
+      : []),
     { keys: 'r', label: 'refresh' },
     { keys: 'esc', label: 'back' },
   ]

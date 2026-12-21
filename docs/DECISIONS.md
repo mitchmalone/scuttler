@@ -5,6 +5,42 @@
 
 ---
 
+### 2026-12-21 · 0.9.1 release hardening
+
+- **Scratchpad.** An oversized untitled.md disappeared from the list and the next
+  blank pad could replace it. The existing list command returns reserved names
+  alongside readable pads. The existing write, delete and rename commands compare
+  the last read text before changing a file. New names use an exclusive rename,
+  edits use atomic replacement with the original creation time. A single writer
+  serializes changes across panel mounts and keeps failed edits available for
+  retry or Save As. External editors do not share this queue. Comparison and
+  replacement cannot make a cross-process transaction.
+- **App Store.** The 3 December display-name heuristic recommended removing one
+  of two unrelated apps in a fixture. Only the known Pages, Numbers and Keynote
+  ID pairs qualify. Ask Apple for missing successor IDs only. Verify both apps
+  again before removal and keep destructive commands out of the copy action.
+  Publish lookup results together with the scan that requested them. A child
+  inheriting output pipes must not hold the entire refresh open past its deadline.
+- **Off means off.** Start update checks only for an enabled updates plugin.
+  Invalidate results on disable. A disabled user plugin stays in the inventory
+  but gets no UI build. Disabling agent monitoring drops the listener, clears
+  live sessions and stops herdr reads. Enabling it loads saved sessions.
+- **Clipboard.** The previous summon fetched up to 200 copies of 100,000 bytes
+  each. Load history only when requested. The existing get_clips command accepts
+  currentOnly for explicit clipboard links, using the same concealed and transient
+  checks. An unavailable copy cancels the link. clipboardHistory defaults to true
+  for compatibility. Pausing stops the watcher and preserves existing history.
+- **Jobs.** A failed account could look healthy and two simultaneous accounts
+  overwrote each other's cache. Use one request limit across accounts, commit one
+  merged cache and distinguish stale or unavailable runs from successful ones.
+- **Installation.** A failed cask upgrade previously reported success when an
+  old bundle existed. Verify the installed version. Self-update keeps a recovery
+  copy until the intended path and version launch. If relaunch cannot be scheduled,
+  attempt restoration and report its outcome. Cross-volume installations require
+  manual upgrade to avoid a partial copy into a live application.
+
+---
+
 ### 2026-12-18 · Ten themes after Polymet's palette cards; the card's five colours are the brief, the rest is ours
 
 - **Context.** Polymet posted "10 palettes to theme your next app"

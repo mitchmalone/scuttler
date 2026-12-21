@@ -5,6 +5,9 @@
 //! (`@scuttler/core/scratchpad`), because a name becomes a path.
 
 use std::fs;
+use std::io::Write;
+use std::os::macos::fs::FileTimesExt;
+use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -57,17 +60,26 @@ fn secs(time: std::io::Result<SystemTime>) -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Mirrors PadList in scratchpad-files.ts. Unreadable files still own names.
+#[derive(Debug, Default, Serialize)]
+pub struct PadList {
+    pub pads: Vec<Pad>,
+    pub reserved: Vec<String>,
+}
+
 /// Every `*.md` directly in `dir`, oldest first, so a tab keeps its place as others
 /// are written. A missing folder is no pads; a file that is too large, unreadable or
 /// not UTF-8 is left out and left alone.
-pub fn list(dir: &Path) -> CmdResult<Vec<Pad>> {
+pub fn list(dir: &Path) -> CmdResult<PadList> {
     let entries = match fs::read_dir(dir) {
         Ok(entries) => entries,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(PadList::default()),
         Err(e) => return Err(e.into()),
     };
     let mut pads = Vec::new();
-    for entry in entries.flatten() {
+    let mut reserved = Vec::new();
+    for entry in entries {
+        let entry = entry?;
         let file = entry.path();
         if file.extension().and_then(|e| e.to_str()) != Some("md") {
             continue;
@@ -75,11 +87,19 @@ pub fn list(dir: &Path) -> CmdResult<Vec<Pad>> {
         let Some(name) = file.file_stem().and_then(|s| s.to_str()) else {
             continue;
         };
-        let Ok(meta) = entry.metadata() else { continue };
-        if checked(name).is_err() || !meta.is_file() || meta.len() > CONTENT_MAX {
+        if checked(name).is_err() {
             continue;
         }
+        let Some(meta) = entry
+            .metadata()
+            .ok()
+            .filter(|m| m.is_file() && m.len() <= CONTENT_MAX)
+        else {
+            reserved.push(name.to_owned());
+            continue;
+        };
         let Ok(content) = fs::read_to_string(&file) else {
+            reserved.push(name.to_owned());
             continue;
         };
         pads.push(Pad {
@@ -90,43 +110,87 @@ pub fn list(dir: &Path) -> CmdResult<Vec<Pad>> {
         });
     }
     pads.sort_by(|a, b| a.created.cmp(&b.created).then_with(|| a.name.cmp(&b.name)));
-    Ok(pads)
+    Ok(PadList { pads, reserved })
 }
 
-/// Write a pad whole, creating the folder on first use. The bytes land in a sibling
-/// temp file that is renamed over the pad, so a crash mid-write leaves the old text.
-/// An existing pad is rewritten in place instead: a rename would give it a new
-/// creation time and move its tab.
-pub fn write(dir: &Path, name: &str, content: &str) -> CmdResult<()> {
+/// A stale editor must never replace a file it did not read.
+fn unchanged(file: &Path, expected: &str) -> CmdResult<fs::Metadata> {
+    let meta = fs::symlink_metadata(file)?;
+    if !meta.is_file()
+        || meta.len() > CONTENT_MAX
+        || meta.len() != expected.len() as u64
+        || fs::read(file)? != expected.as_bytes()
+    {
+        return Err(CmdError::Internal("pad changed on disk".into()));
+    }
+    Ok(meta)
+}
+
+/// Atomic no-clobber rename, including on case-insensitive volumes.
+fn move_exclusive(from: &Path, to: &Path) -> CmdResult<()> {
+    use std::ffi::{c_char, CString};
+    use std::os::unix::ffi::OsStrExt;
+    unsafe extern "C" {
+        fn renamex_np(from: *const c_char, to: *const c_char, flags: u32) -> i32;
+    }
+    const RENAME_EXCL: u32 = 0x00000004;
+    let cpath = |p: &Path| {
+        CString::new(p.as_os_str().as_bytes())
+            .map_err(|_| CmdError::Internal("invalid pad path".into()))
+    };
+    let (old, new) = (cpath(from)?, cpath(to)?);
+    // SAFETY: both paths are NUL-terminated and alive for the call (sys/stdio.h).
+    if unsafe { renamex_np(old.as_ptr(), new.as_ptr(), RENAME_EXCL) } != 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    Ok(())
+}
+
+/// Publish a complete sibling file. Only a previously read pad can be replaced.
+/// Preserve its birth time so rewriting a pad keeps its tab in place.
+pub fn write(dir: &Path, name: &str, content: &str, expected: Option<&str>) -> CmdResult<()> {
     let target = path(dir, name)?;
     if content.len() as u64 > CONTENT_MAX {
         return Err(CmdError::Internal("pad is larger than 1 MB".into()));
     }
     fs::create_dir_all(dir)?;
-    if target.exists() {
-        return Ok(fs::write(&target, content)?);
+    let temp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&temp)?;
+    let result = (|| {
+        file.write_all(content.as_bytes())?;
+        file.sync_all()?;
+        if let Some(previous) = expected {
+            let meta = unchanged(&target, previous)?;
+            file.set_times(fs::FileTimes::new().set_created(meta.created()?))?;
+            fs::rename(&temp, &target)?;
+            Ok(())
+        } else {
+            move_exclusive(&temp, &target)
+        }
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(temp);
     }
-    let temp = dir.join(format!(".{name}.md.tmp"));
-    fs::write(&temp, content)?;
-    Ok(fs::rename(&temp, &target)?)
+    result
 }
 
-/// Rename a pad, keeping its creation time and so its tab's place. Never overwrites.
-pub fn rename(dir: &Path, from: &str, to: &str) -> CmdResult<()> {
+pub fn rename(dir: &Path, from: &str, to: &str, expected: &str) -> CmdResult<()> {
     let (old, new) = (path(dir, from)?, path(dir, to)?);
-    // A case-only rename is the same file on the default (case-insensitive) volume.
-    if new.exists() && !from.eq_ignore_ascii_case(to) {
-        return Err(CmdError::Internal(format!("a pad named {to:?} exists")));
-    }
-    Ok(fs::rename(old, new)?)
+    unchanged(&old, expected)?;
+    move_exclusive(&old, &new)
 }
 
-/// Delete a pad for good. The panel asks twice first; a missing file is already gone.
-pub fn delete(dir: &Path, name: &str) -> CmdResult<()> {
-    match fs::remove_file(path(dir, name)?) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-        _ => Ok(()),
+pub fn delete(dir: &Path, name: &str, expected: &str) -> CmdResult<()> {
+    let file = path(dir, name)?;
+    if file.try_exists()? {
+        unchanged(&file, expected)?;
+        fs::remove_file(file)?;
     }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -142,17 +206,52 @@ mod tests {
     }
 
     #[test]
+    fn skipped_names_are_reserved_and_create_cannot_overwrite_them() {
+        let t = temp("reserve");
+        let big = vec![b'x'; CONTENT_MAX as usize + 1];
+        let file = t.join("untitled.md");
+        fs::write(&file, &big).unwrap();
+        let snapshot = list(&t).unwrap();
+        assert!(snapshot.pads.is_empty());
+        assert_eq!(snapshot.reserved, ["untitled"]);
+        assert!(write(&t, "untitled", "new", None).is_err());
+        assert_eq!(fs::read(file).unwrap(), big);
+    }
+
+    #[test]
+    fn changed_files_are_never_replaced_renamed_or_deleted() {
+        let t = temp("external");
+        let file = t.join("note.md");
+        fs::write(&file, "changed").unwrap();
+        assert!(write(&t, "note", "new", Some("old")).is_err());
+        assert!(rename(&t, "note", "other", "old").is_err());
+        assert!(delete(&t, "note", "old").is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), "changed");
+        assert_eq!(fs::read_dir(t).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn symlinks_do_not_count_as_pads_even_with_matching_content() {
+        let t = temp("link");
+        fs::write(t.join("text"), "old").unwrap();
+        std::os::unix::fs::symlink(t.join("text"), t.join("note.md")).unwrap();
+        assert!(write(&t, "note", "new", Some("old")).is_err());
+        assert!(write(&t, "note", "new", None).is_err());
+        assert_eq!(fs::read_to_string(t.join("text")).unwrap(), "old");
+    }
+
+    #[test]
     fn a_missing_folder_is_no_pads() {
         let t = temp("missing");
-        assert_eq!(list(&t.join("nope")).unwrap(), Vec::new());
+        assert_eq!(list(&t.join("nope")).unwrap().pads, Vec::new());
     }
 
     #[test]
     fn write_creates_the_folder_and_list_reads_it_back() {
         let t = temp("create");
         let dir = t.join("scratchpad");
-        write(&dir, "release 0.9.1", "# hi\n").unwrap();
-        let pads = list(&dir).unwrap();
+        write(&dir, "release 0.9.1", "# hi\n", None).unwrap();
+        let pads = list(&dir).unwrap().pads;
         assert_eq!(pads.len(), 1);
         assert_eq!(pads[0].name, "release 0.9.1");
         assert_eq!(pads[0].content, "# hi\n");
@@ -163,9 +262,14 @@ mod tests {
     #[test]
     fn write_replaces_the_text_and_leaves_no_temp_file() {
         let t = temp("replace");
-        write(&t, "a", "one").unwrap();
-        write(&t, "a", "two").unwrap();
-        assert_eq!(list(&t).unwrap()[0].content, "two");
+        write(&t, "a", "one", None).unwrap();
+        let file = t.join("a.md");
+        let before = fs::metadata(&file).unwrap().created().unwrap();
+        let old = fs::File::open(&file).unwrap();
+        write(&t, "a", "two", Some("one")).unwrap();
+        assert_eq!(fs::metadata(&file).unwrap().created().unwrap(), before);
+        assert_eq!(std::io::read_to_string(old).unwrap(), "one");
+        assert_eq!(list(&t).unwrap().pads[0].content, "two");
         assert_eq!(fs::read_dir(&t).unwrap().count(), 1);
     }
 
@@ -175,35 +279,43 @@ mod tests {
         for bad in [
             "", "..", ".hidden", "a/b", "a\\b", "a:b", " a", "a ", "a\nb",
         ] {
-            assert!(write(&t, bad, "x").is_err(), "{bad:?}");
-            assert!(delete(&t, bad).is_err(), "{bad:?}");
-            assert!(rename(&t, "a", bad).is_err(), "{bad:?}");
+            assert!(write(&t, bad, "x", None).is_err(), "{bad:?}");
+            assert!(delete(&t, bad, "x").is_err(), "{bad:?}");
+            assert!(rename(&t, "a", bad, "one").is_err(), "{bad:?}");
         }
-        assert!(write(&t, &"x".repeat(NAME_MAX + 1), "x").is_err());
-        assert!(write(&t, &"x".repeat(NAME_MAX), "x").is_ok());
+        assert!(write(&t, &"x".repeat(NAME_MAX + 1), "x", None).is_err());
+        assert!(write(&t, &"x".repeat(NAME_MAX), "x", None).is_ok());
     }
 
     #[test]
     fn list_skips_what_is_not_a_pad() {
         let t = temp("skip");
-        write(&t, "keep", "x").unwrap();
+        write(&t, "keep", "x", None).unwrap();
         fs::write(t.join("notes.txt"), "x").unwrap();
         fs::write(t.join(".hidden.md"), "x").unwrap();
         fs::write(t.join("binary.md"), [0xff, 0xfe]).unwrap();
         fs::create_dir(t.join("folder.md")).unwrap();
-        let names: Vec<_> = list(&t).unwrap().into_iter().map(|p| p.name).collect();
+        let names: Vec<_> = list(&t).unwrap().pads.into_iter().map(|p| p.name).collect();
         assert_eq!(names, ["keep"]);
         assert!(t.join("binary.md").exists());
     }
 
     #[test]
+    fn case_only_rename_preserves_the_text() {
+        let t = temp("case");
+        write(&t, "title", "one", None).unwrap();
+        rename(&t, "title", "Title", "one").unwrap();
+        assert_eq!(list(&t).unwrap().pads[0].name, "Title");
+    }
+
+    #[test]
     fn rename_moves_the_file_and_never_overwrites() {
         let t = temp("rename");
-        write(&t, "a", "one").unwrap();
-        write(&t, "b", "two").unwrap();
-        assert!(rename(&t, "a", "b").is_err());
-        rename(&t, "a", "c").unwrap();
-        let mut names: Vec<_> = list(&t).unwrap().into_iter().map(|p| p.name).collect();
+        write(&t, "a", "one", None).unwrap();
+        write(&t, "b", "two", None).unwrap();
+        assert!(rename(&t, "a", "b", "one").is_err());
+        rename(&t, "a", "c", "one").unwrap();
+        let mut names: Vec<_> = list(&t).unwrap().pads.into_iter().map(|p| p.name).collect();
         names.sort();
         assert_eq!(names, ["b", "c"]);
     }
@@ -211,18 +323,18 @@ mod tests {
     #[test]
     fn delete_removes_the_pad_and_is_quiet_when_it_is_gone() {
         let t = temp("delete");
-        write(&t, "a", "one").unwrap();
-        delete(&t, "a").unwrap();
-        delete(&t, "a").unwrap();
-        assert_eq!(list(&t).unwrap(), Vec::new());
+        write(&t, "a", "one", None).unwrap();
+        delete(&t, "a", "one").unwrap();
+        delete(&t, "a", "one").unwrap();
+        assert_eq!(list(&t).unwrap().pads, Vec::new());
     }
 
     #[test]
     fn an_oversized_pad_is_neither_written_nor_listed() {
         let t = temp("big");
         let big = "x".repeat(CONTENT_MAX as usize + 1);
-        assert!(write(&t, "big", &big).is_err());
+        assert!(write(&t, "big", &big, None).is_err());
         fs::write(t.join("big.md"), &big).unwrap();
-        assert_eq!(list(&t).unwrap(), Vec::new());
+        assert_eq!(list(&t).unwrap().pads, Vec::new());
     }
 }
