@@ -7,3 +7,7 @@ allowBuilds:
   esbuild: true
   lefthook: true
   unrs-resolver: true
+
+# Keep Babel's semver 6 line on the patched range (GHSA-rfgr-cjwv-66j6).
+overrides:
+  'semver@>=6.0.0 <6.3.2': 6.3.2
